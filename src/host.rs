@@ -8,7 +8,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -373,6 +373,43 @@ impl Session {
 /// Set once the session is up; before that a signal ends rembro at once.
 static READY: AtomicBool = AtomicBool::new(false);
 
+/// The last signal since the session came up, or 0.
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+/// A signal that came since the session was up, for steps that wait for something other than the
+/// session's events.
+pub fn signalled() -> Option<i32> {
+    Some(SIGNAL.load(Ordering::SeqCst)).filter(|&s| s != 0)
+}
+
+/// Why a step of the setup ended early.
+pub enum Stopped {
+    Failed(String),
+    Signal(i32),
+}
+
+impl From<String> for Stopped {
+    fn from(e: String) -> Stopped {
+        Stopped::Failed(e)
+    }
+}
+
+impl From<&str> for Stopped {
+    fn from(e: &str) -> Stopped {
+        Stopped::Failed(e.into())
+    }
+}
+
+impl Stopped {
+    /// What the command that was being set up returns.
+    pub fn result(self) -> Result<i32, String> {
+        match self {
+            Stopped::Failed(e) => Err(e),
+            Stopped::Signal(signal) => Ok(128 + signal),
+        }
+    }
+}
+
 fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
     let target = Target::parse(target_arg)?;
     if target == Target::Local && !cfg!(target_os = "linux") {
@@ -385,6 +422,7 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
         if !READY.load(Ordering::SeqCst) {
             std::process::exit(128 + sig);
         }
+        SIGNAL.store(sig, Ordering::SeqCst);
         let _ = signals.lock().unwrap().send(HostEvent::Signal(sig));
     });
     let bin = Arc::new(AgentBin::load(common.agent.as_deref(), common.verbose)?);

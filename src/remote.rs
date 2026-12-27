@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 
 use crate::browser::{self, Edit, Family, Gui, Net, Plan, Resolved};
 use crate::cli::{Browse, DisplayArg, GuiOpts, ProfileArg};
-use crate::host::{self, Conn, Endpoint, HostEvent, Limiter, PULSE_ID, Session, WAYLAND_ID, X11_ID};
+use crate::host::{self, Conn, Endpoint, HostEvent, Limiter, PULSE_ID, Session, Stopped, WAYLAND_ID, X11_ID};
 use crate::local::TempDir;
 use crate::mux::Sock;
 use crate::proto::{Addr, Call, Event, Open, Opened, ProfileSpec};
 use crate::target::Target;
 use crate::util::{self, PortSpec};
-use crate::{fetch, profile, pulse, stealth, sys, wayland, x11};
+use crate::wayland::Compositor;
+use crate::{fetch, profile, pulse, stealth, sys, x11};
 
 fn resolve(s: &Session, choice: &str, family: Option<Family>) -> Result<Resolved, String> {
     let choices = browser::choices(choice, family, browser::Os::Linux)?;
@@ -84,13 +85,10 @@ fn waypipe_restricts() -> bool {
 /// Starts a waypipe client here and returns it with its socket. Where the compositor can, it
 /// restricts the target's programs as it does sandboxed ones. waypipe exits if it is asked for
 /// that and the compositor can't, as GNOME's can't.
-fn waypipe_client(dir: &Path, s: &Session) -> Result<(Child, PathBuf), String> {
-    let display = wayland::socket().ok_or("WAYLAND_DISPLAY is not set")?;
-    let interfaces = wayland::interfaces(&display)
-        .map_err(|e| format!("cannot use the Wayland display {}: {e}", display.display()))?;
-    let restrict = wayland::can_restrict(&interfaces) && waypipe_restricts();
-    if !restrict && wayland::exposed(&interfaces) && s.target != Target::Local {
-        let why = if wayland::can_restrict(&interfaces) {
+fn waypipe_client(dir: &Path, s: &Session, compositor: &Compositor) -> Result<(Child, PathBuf), String> {
+    let restrict = compositor.can_restrict() && waypipe_restricts();
+    if !restrict && compositor.exposed() && s.target != Target::Local {
+        let why = if compositor.can_restrict() {
             "waypipe here has no --secctx option, which version 0.9.2 added"
         } else {
             "this Wayland compositor cannot restrict them"
@@ -108,7 +106,7 @@ fn waypipe_client(dir: &Path, s: &Session) -> Result<(Child, PathBuf), String> {
     }
     // waypipe keeps a socket for the restricted clients in XDG_RUNTIME_DIR, and leaves it there
     // when it is killed.
-    cmd.arg("client").env("WAYLAND_DISPLAY", display).env("XDG_RUNTIME_DIR", dir).stdin(Stdio::null());
+    cmd.arg("client").env("WAYLAND_DISPLAY", &compositor.socket).env("XDG_RUNTIME_DIR", dir).stdin(Stdio::null());
     sys::own_group(&mut cmd);
     if s.quiet {
         cmd.stderr(Stdio::null());
@@ -163,7 +161,7 @@ pub struct GuiSetup {
 /// How windows from the target reach a display.
 enum Shown {
     /// Through waypipe, with the target's waypipe.
-    Wayland(String),
+    Wayland(String, Compositor),
     /// Forwarded to this machine's X server.
     X11,
     /// On the target's own display, such as WSLg's in WSL.
@@ -182,19 +180,21 @@ fn no_display() -> (&'static str, &'static str) {
 }
 
 /// Picks how windows are shown. None means no display.
-fn choose_display(opts: &GuiOpts, s: &Session, required: bool) -> Result<Option<Shown>, String> {
+fn choose_display(opts: &GuiOpts, s: &Session, required: bool) -> Result<Option<Shown>, Stopped> {
     if opts.display == DisplayArg::None {
         return Ok(None);
     }
     let wayland_here = std::env::var_os("WAYLAND_DISPLAY").is_some() && host_has("waypipe");
     let x11_here = x11::Display::from_env().is_some();
     if opts.display != DisplayArg::X11 && wayland_here {
-        match target_waypipe(s) {
-            Ok(path) => return Ok(Some(Shown::Wayland(path))),
-            Err(e) if opts.display == DisplayArg::Wayland => {
-                return Err(format!("{} has no waypipe, and rembro could not provide one: {e}", s.label));
-            }
-            Err(e) => eprintln!("rembro: {} has no waypipe, and rembro could not provide one: {e}", s.label),
+        let through_waypipe = Compositor::from_env().and_then(|compositor| match target_waypipe(s) {
+            Ok(path) => Ok(Shown::Wayland(path, compositor)),
+            Err(e) => Err(format!("{} has no waypipe, and rembro could not provide one: {e}", s.label).into()),
+        });
+        match through_waypipe {
+            Ok(shown) => return Ok(Some(shown)),
+            Err(Stopped::Failed(e)) if opts.display == DisplayArg::Auto => eprintln!("rembro: {e}"),
+            Err(stopped) => return Err(stopped),
         }
     } else if opts.display == DisplayArg::Wayland {
         return Err(if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -217,14 +217,14 @@ fn choose_display(opts: &GuiOpts, s: &Session, required: bool) -> Result<Option<
     }
     let (why, hint) = no_display();
     if required {
-        return Err(format!("{why} to show windows on{hint}"));
+        return Err(format!("{why} to show windows on{hint}").into());
     }
     eprintln!("rembro: {why}, so the program runs without one");
     Ok(None)
 }
 
 /// Sets up the display, sound and runtime directory for programs started in `dir`.
-pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Result<GuiSetup, String> {
+pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Result<GuiSetup, Stopped> {
     let mut g = GuiSetup::default();
     if s.info.runtime_dir.is_none() {
         g.env.push(("XDG_RUNTIME_DIR".into(), dir.into()));
@@ -232,9 +232,9 @@ pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Resu
     match choose_display(opts, s, required)? {
         None => {}
         Some(Shown::Target(gui)) => g.gui = Some(gui),
-        Some(Shown::Wayland(waypipe)) => {
+        Some(Shown::Wayland(waypipe, compositor)) => {
             let host_dir = util::mkdtemp(&util::runtime_base(), "rembro-").map_err(|e| format!("mkdtemp: {e}"))?;
-            let (child, sock) = waypipe_client(&host_dir, s)?;
+            let (child, sock) = waypipe_client(&host_dir, s, &compositor)?;
             g._guards.push(Box::new(KillOnDrop(child)));
             g._guards.push(Box::new(TempDir(host_dir)));
             s.forward(WAYLAND_ID, Endpoint::Unix(sock));
@@ -413,7 +413,10 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         );
         gui_opts.display = DisplayArg::X11;
     }
-    let gui = setup_gui(s, &gui_opts, &dir, !b.headless)?;
+    let gui = match setup_gui(s, &gui_opts, &dir, !b.headless) {
+        Ok(gui) => gui,
+        Err(stopped) => return stopped.result(),
+    };
     let gui_kind = if b.headless { Gui::Headless } else { gui.gui.unwrap_or(Gui::X11) };
     if stealth.is_some() {
         stealth::check_webgl(s, browser.family, gui_kind, &b.browser_args);

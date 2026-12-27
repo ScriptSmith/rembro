@@ -6,6 +6,7 @@ mod common;
 
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -195,13 +196,22 @@ case " $* " in
 esac
 "#;
 
+/// Starts `echo ran` in the target, on this machine's Wayland display, with a stand-in for
+/// waypipe on both sides.
+fn echo_on_wayland(sandbox: &Sandbox, display: &str, env: &[(&str, &str)]) -> Session {
+    fs::create_dir(sandbox.path("bin")).unwrap();
+    sandbox.script("bin/waypipe", FAKE_WAYPIPE);
+    let path = format!("{}:{}", sandbox.path("bin").display(), std::env::var("PATH").unwrap());
+    let args = ["run", "--display", display, "--no-audio", "exec:env", "echo", "ran"];
+    sandbox.rembro_with(&args, |cmd| {
+        cmd.env("PATH", path).env("WAYLAND_DISPLAY", "wayland-7").envs(env.iter().copied());
+    })
+}
+
 /// Starts a session on a Wayland compositor with these interfaces, and returns the arguments that
 /// waypipe's client got and what rembro said.
 fn waypipe_args(interfaces: &'static [&'static str], old_waypipe: bool) -> (Vec<String>, String) {
     let sandbox = Sandbox::new();
-    let bin = sandbox.path("bin");
-    fs::create_dir(&bin).unwrap();
-    sandbox.script("bin/waypipe", FAKE_WAYPIPE);
     let compositor = UnixListener::bind(sandbox.path("run/wayland-7")).unwrap();
     thread::spawn(move || {
         for mut s in compositor.incoming().flatten() {
@@ -217,14 +227,8 @@ fn waypipe_args(interfaces: &'static [&'static str], old_waypipe: bool) -> (Vec<
             let _ = s.write_all(&[3, 12 << 16, 0u32].map(u32::to_ne_bytes).concat());
         }
     });
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let args = ["run", "--display", "wayland", "--no-audio", "exec:env", "echo", "ran"];
-    let mut session = sandbox.rembro_with(&args, |cmd| {
-        cmd.env("PATH", path).env("WAYLAND_DISPLAY", "wayland-7");
-        if old_waypipe {
-            cmd.env("OLD_WAYPIPE", "yes");
-        }
-    });
+    let env: &[_] = if old_waypipe { &[("OLD_WAYPIPE", "yes")] } else { &[] };
+    let mut session = echo_on_wayland(&sandbox, "wayland", env);
     let args = wait("waypipe to start", || fs::read_to_string(sandbox.path("browser/waypipe")).ok());
     let args: Vec<String> = args.lines().map(String::from).collect();
     let socket = &args[args.iter().position(|a| a == "-s").unwrap() + 1];
@@ -251,4 +255,51 @@ fn the_compositor_restricts_the_target() {
     assert!(!restricted(&args) && said.contains(warning), "{args:?}\n{said}");
     let (args, said) = waypipe_args(&[SCREENSHOTS, RESTRICT], true);
     assert!(!restricted(&args) && said.contains(warning), "{args:?}\n{said}");
+}
+
+#[test]
+fn a_wayland_display_that_is_gone() {
+    let sandbox = Sandbox::new();
+    let mut session = echo_on_wayland(&sandbox, "auto", &[]);
+    assert!(session.exit().success(), "{}", session.stderr.text());
+    session.stdout.wait_for("ran\n");
+    session.stderr.wait_for("cannot use the Wayland display");
+
+    let sandbox = Sandbox::new();
+    let mut session = echo_on_wayland(&sandbox, "wayland", &[]);
+    assert_eq!(session.exit().code(), Some(1));
+    session.stderr.wait_for("cannot use the Wayland display");
+    assert_eq!(session.stdout.text(), "");
+}
+
+#[test]
+fn a_compositor_that_does_not_answer() {
+    let sandbox = Sandbox::new();
+    let _compositor = UnixListener::bind(sandbox.path("run/wayland-7")).unwrap();
+    let mut session = echo_on_wayland(&sandbox, "auto", &[]);
+    assert!(session.exit().success(), "{}", session.stderr.text());
+    session.stdout.wait_for("ran\n");
+    session.stderr.wait_for("it did not answer within 3 seconds");
+
+    // One that no longer accepts connections, where connecting itself has no end.
+    let sandbox = Sandbox::new();
+    let path = sandbox.path("run/wayland-7");
+    let compositor = UnixListener::bind(&path).unwrap();
+    assert_eq!(unsafe { libc::listen(compositor.as_raw_fd(), 0) }, 0);
+    let _waiting = UnixStream::connect(&path).unwrap();
+    let mut session = echo_on_wayland(&sandbox, "wayland", &[]);
+    assert_eq!(session.exit().code(), Some(1));
+    session.stderr.wait_for("it did not answer within 3 seconds");
+}
+
+#[test]
+fn a_signal_ends_the_wait_for_the_compositor() {
+    let sandbox = Sandbox::new();
+    let compositor = UnixListener::bind(sandbox.path("run/wayland-7")).unwrap();
+    let mut session = echo_on_wayland(&sandbox, "auto", &[]);
+    let _asked = compositor.accept().unwrap();
+    session.signal("TERM");
+    assert_eq!(session.exit().code(), Some(128 + 15), "{}", session.stderr.text());
+    assert_eq!(session.stdout.text(), "");
+    assert_eq!(session.stderr.text(), "");
 }
