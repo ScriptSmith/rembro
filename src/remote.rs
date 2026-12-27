@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{Shutdown, ToSocketAddrs};
+use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -18,7 +18,7 @@ use crate::mux::Sock;
 use crate::proto::{Addr, Call, Event, Open, Opened, ProfileSpec};
 use crate::target::Target;
 use crate::util::{self, PortSpec};
-use crate::{fetch, profile, stealth, sys, x11};
+use crate::{fetch, profile, pulse, stealth, sys, wayland, x11};
 
 fn resolve(s: &Session, choice: &str, family: Option<Family>) -> Result<Resolved, String> {
     let choices = browser::choices(choice, family, browser::Os::Linux)?;
@@ -74,13 +74,43 @@ fn target_waypipe(s: &Session) -> Result<String, String> {
     Ok(path)
 }
 
-/// Starts a waypipe client here and returns it with its socket.
-fn waypipe_client(dir: &Path, quiet: bool) -> Result<(Child, PathBuf), String> {
+/// Whether waypipe here knows `--secctx`, which it does from version 0.9.2.
+fn waypipe_restricts() -> bool {
+    let mut cmd = Command::new("waypipe");
+    cmd.args(["--secctx", "rembro", "--version"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+/// Starts a waypipe client here and returns it with its socket. Where the compositor can, it
+/// restricts the target's programs as it does sandboxed ones. waypipe exits if it is asked for
+/// that and the compositor can't, as GNOME's can't.
+fn waypipe_client(dir: &Path, s: &Session) -> Result<(Child, PathBuf), String> {
+    let display = wayland::socket().ok_or("WAYLAND_DISPLAY is not set")?;
+    let interfaces = wayland::interfaces(&display)
+        .map_err(|e| format!("cannot use the Wayland display {}: {e}", display.display()))?;
+    let restrict = wayland::can_restrict(&interfaces) && waypipe_restricts();
+    if !restrict && wayland::exposed(&interfaces) && s.target != Target::Local {
+        let why = if wayland::can_restrict(&interfaces) {
+            "waypipe here has no --secctx option, which version 0.9.2 added"
+        } else {
+            "this Wayland compositor cannot restrict them"
+        };
+        eprintln!(
+            "rembro: programs in {} may be able to see this screen, read the clipboard and type into other windows, since {why}",
+            s.label
+        );
+    }
     let sock = dir.join("waypipe.sock");
     let mut cmd = Command::new("waypipe");
-    cmd.args(["--no-gpu", "-s"]).arg(&sock).arg("client").stdin(Stdio::null());
+    cmd.args(["--no-gpu", "-s"]).arg(&sock);
+    if restrict {
+        cmd.args(["--secctx", "rembro"]);
+    }
+    // waypipe keeps a socket for the restricted clients in XDG_RUNTIME_DIR, and leaves it there
+    // when it is killed.
+    cmd.arg("client").env("WAYLAND_DISPLAY", display).env("XDG_RUNTIME_DIR", dir).stdin(Stdio::null());
     sys::own_group(&mut cmd);
-    if quiet {
+    if s.quiet {
         cmd.stderr(Stdio::null());
     }
     sys::unblock_signals(&mut cmd);
@@ -94,35 +124,6 @@ fn waypipe_client(dir: &Path, quiet: bool) -> Result<(Child, PathBuf), String> {
         thread::sleep(Duration::from_millis(50));
     }
     Ok((child, sock))
-}
-
-/// This machine's PulseAudio server: the first in PULSE_SERVER if it is a `unix:` socket or a
-/// `tcp:` address, or the usual socket in XDG_RUNTIME_DIR.
-fn pulse_server() -> Option<Endpoint> {
-    let server = match std::env::var("PULSE_SERVER") {
-        Ok(v) => v.split_whitespace().next()?.to_string(),
-        Err(_) => format!("unix:{}", Path::new(&std::env::var("XDG_RUNTIME_DIR").ok()?).join("pulse/native").display()),
-    };
-    if let Some(path) = server.strip_prefix("unix:") {
-        return sys::is_socket(Path::new(path)).then(|| Endpoint::Unix(path.into()));
-    }
-    let addr = server.strip_prefix("tcp:").or_else(|| server.strip_prefix("tcp6:"))?;
-    let (host, port) = match addr.rsplit_once(':') {
-        Some((h, p)) if !h.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, p.parse().ok()?),
-        _ => (addr, 4713),
-    };
-    let addr = (host.trim_matches(['[', ']']), port).to_socket_addrs().ok()?.next()?;
-    Some(Endpoint::Tcp(addr))
-}
-
-fn pulse_cookie() -> Option<Vec<u8>> {
-    let home = util::home();
-    let candidates = [
-        std::env::var("PULSE_COOKIE").ok().map(PathBuf::from),
-        Some(util::expand_home("~/.config/pulse/cookie", home.as_deref())),
-        Some(util::expand_home("~/.pulse-cookie", home.as_deref())),
-    ];
-    candidates.into_iter().flatten().find_map(|p| fs::read(p).ok())
 }
 
 pub fn write(s: &Session, path: &str, data: Vec<u8>, mode: u32) -> Result<String, String> {
@@ -233,7 +234,7 @@ pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Resu
         Some(Shown::Target(gui)) => g.gui = Some(gui),
         Some(Shown::Wayland(waypipe)) => {
             let host_dir = util::mkdtemp(&util::runtime_base(), "rembro-").map_err(|e| format!("mkdtemp: {e}"))?;
-            let (child, sock) = waypipe_client(&host_dir, s.quiet)?;
+            let (child, sock) = waypipe_client(&host_dir, s)?;
             g._guards.push(Box::new(KillOnDrop(child)));
             g._guards.push(Box::new(TempDir(host_dir)));
             s.forward(WAYLAND_ID, Endpoint::Unix(sock));
@@ -290,15 +291,15 @@ pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Resu
         }
     }
     if !opts.no_audio
-        && let Some(server) = pulse_server()
+        && let Some(server) = pulse::Server::from_env()
     {
-        s.forward(PULSE_ID, server);
+        s.forward(PULSE_ID, Endpoint::Pulse(server, opts.microphone));
         let target_sock = format!("{dir}/pulse.sock");
         s.call::<u16>(&Call::Listen { id: PULSE_ID, addr: Addr::Unix { path: target_sock.clone() } })?;
         g.env.push(("PULSE_SERVER".into(), format!("unix:{target_sock}")));
-        if let Some(cookie) = pulse_cookie() {
-            g.env.push(("PULSE_COOKIE".into(), write(s, &format!("{dir}/pulse-cookie"), cookie, 0o600)?));
-        }
+        // Without this, programs would make a cookie of their own in the target's home directory.
+        let cookie = write(s, &format!("{dir}/pulse-cookie"), vec![0; pulse::COOKIE], 0o600)?;
+        g.env.push(("PULSE_COOKIE".into(), cookie));
     }
     Ok(g)
 }

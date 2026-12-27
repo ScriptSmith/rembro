@@ -285,7 +285,7 @@ When the browser runs here, it gets the target's timezone and language where the
 
 `rembro run TARGET COMMAND [ARGS]...` runs any program in the target with the same display, sound and `BROWSER` setup as `--remote`. Its output comes back on rembro's stdout and stderr, and rembro exits with its exit status. Its stdin is not connected, so use `ssh` or `docker exec -it` for interactive terminal programs.
 
-rembro's options go before the command, and everything from the command on belongs to it. `rembro run` takes `--display`, `--x11-trusted`, `--no-audio`, `--agent`, `--quiet` and `--verbose`. `--display none` runs a program without a display. When neither this machine nor the target has a display, `rembro run` prints a warning and does the same.
+rembro's options go before the command, and everything from the command on belongs to it. `rembro run` takes `--display`, `--x11-trusted`, `--no-audio`, `--microphone`, `--agent`, `--quiet` and `--verbose`. `--display none` runs a program without a display. When neither this machine nor the target has a display, `rembro run` prints a warning and does the same.
 
 ## Installing a browser in the target
 
@@ -306,7 +306,7 @@ rembro acts as root when the target runs it as root or has passwordless `sudo`. 
 
 When this machine has no display and the target has one of its own, programs use the target's display. That is how a WSL distribution with WSLg shows its windows on Windows.
 
-Sound plays here when `PULSE_SERVER` names a PulseAudio server on this machine, either a `unix:` socket or a `tcp:` address such as `tcp:127.0.0.1:4713`. Otherwise programs keep the target's own sound server, which in WSL is WSLg's.
+Sound plays here when `PULSE_SERVER` names a PulseAudio server on this machine, either a `unix:` socket or a `tcp:` address such as `tcp:127.0.0.1:4713`. Otherwise programs keep the target's own sound server, which in WSL is WSLg's. `--no-audio` and `--microphone` have no effect on that one.
 
 ## Options
 
@@ -342,14 +342,16 @@ rembro profiles [--prune DAYS]
                           when no URL is given)
     --display auto|wayland|x11|none
     --x11-trusted         give programs full access to this X11 display
-    --no-audio
+    --no-audio            do not forward sound
+    --microphone          let programs in the target record sound here, which includes
+                          what this machine plays (default: they can only play it)
     --agent PATH          binary to copy into the target
 -q, --quiet               hide the program's own output
 -v, --verbose             explain what rembro is doing
 -V, --version
 ```
 
-`--loopback-only`, `--target-proxy` and `--trust-target-ca` apply when the browser runs here, so they can't be combined with `--remote`. [How it works](how-it-works.md) describes `--loopback-only`, `--target-proxy`, `--display` and `--agent` in more detail, and [Security](security.md) covers `--trust-target-ca` and `--x11-trusted`.
+`--loopback-only`, `--target-proxy` and `--trust-target-ca` apply when the browser runs here, so they can't be combined with `--remote`. [How it works](how-it-works.md) describes `--loopback-only`, `--target-proxy`, `--display` and `--agent` in more detail, and [Security](security.md) covers `--trust-target-ca`, `--x11-trusted` and `--microphone`.
 
 ## Limitations
 

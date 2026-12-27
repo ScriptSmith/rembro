@@ -24,7 +24,7 @@ use crate::proto::{Addr, Call, Event, Info, Open, PROTOCOL};
 use crate::target::Target;
 use crate::util::PortSpec;
 use crate::{attach, install, local, profile, remote, run};
-use crate::{sys, util, x11};
+use crate::{pulse, sys, util, x11};
 
 pub const DEBUG_ID: u32 = 1;
 pub const WAYLAND_ID: u32 = 2;
@@ -50,6 +50,8 @@ pub enum Endpoint {
     Unix(PathBuf),
     /// The X server, for clients that present this cookie.
     X11(x11::Display, Option<Vec<u8>>),
+    /// The sound server, for playing sound and, if the flag is set, recording it.
+    Pulse(pulse::Server, bool),
     /// An HTTP server that clients reach at `target_port` in the target. Firefox's debugging
     /// server refuses a Host header that names any port but its own, so the port in each
     /// request's Host is changed from `target_port` to `addr`'s.
@@ -143,6 +145,7 @@ impl Handler for HostHandler {
             #[cfg(not(unix))]
             Some(Endpoint::Unix(p)) => Err(format!("refused: cannot connect to {} here", p.display())),
             Some(Endpoint::X11(d, cookie)) => d.gate(cookie.clone()),
+            Some(Endpoint::Pulse(server, microphone)) => server.gate(*microphone),
             Some(Endpoint::Http { addr, target_port }) => http_gate(*addr, *target_port),
             Some(Endpoint::Pending(why)) => Err(format!("refused: {why}")),
             None => Err("other: not permitted".into()),

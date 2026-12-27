@@ -230,6 +230,11 @@ pub struct GuiOpts {
     /// Do not forward sound
     #[arg(long)]
     pub no_audio: bool,
+
+    /// Let programs in the target record sound here: from the microphone, and what this
+    /// machine plays. By default they can only play it
+    #[arg(long, conflicts_with = "no_audio")]
+    pub microphone: bool,
 }
 
 #[derive(Args, Debug, Clone)]

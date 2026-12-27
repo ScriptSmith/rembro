@@ -1,6 +1,6 @@
 # Security
 
-This page describes what a target can see and do while rembro is connected to it, and the risks that come with `--debug`, X11 and sound forwarding, and `--trust-target-ca`.
+This page describes what a target can see and do while rembro is connected to it, and the risks that come with `--debug`, display and sound forwarding, and `--trust-target-ca`.
 
 ## What the target can see
 
@@ -10,7 +10,7 @@ With `--remote`, the browser and its profile live in the target, so the target h
 
 In a chain of targets, the session passes through every target before the last, so each of them can see and change it as the last one can. Hosts that `ssh -J` jumps through are the exception: they forward an encrypted SSH connection.
 
-rembro answers no requests from the agent. The agent sends rembro program output, exit statuses and URLs to open, and it can open connections back to this machine only to the endpoints the session set up: the debugging endpoint, the waypipe socket, the X11 display and the sound server.
+rembro answers no requests from the agent. The agent sends rembro program output, exit statuses and URLs to open, and it can open connections back to this machine only to the endpoints the session set up: the debugging endpoint, the waypipe socket, the X11 display and the sound server. rembro checks each connection to the X11 display and each command to the sound server, as described below. It forwards no cameras or other devices of this machine.
 
 Each session gets a new profile unless you name one, and `REMBRO_PROFILE` doesn't apply with `--debug`, so a program that drives the browser gets the cookies of a profile you use only when you pass that profile with `--profile` or `--fork`. Named profiles are kept for each target separately. [Profiles](usage.md#profiles) has the details.
 
@@ -37,9 +37,25 @@ The relay refuses any connection that doesn't present the cookie it handed out, 
 
 `--x11-trusted` hands over your own cookie instead, which gives the target the same access to your display that `ssh -Y` does: it can see and type into every window. rembro prints a warning when that happens. It also falls back to your own cookie, with the same warning, when the X server can't make an untrusted connection.
 
+## Wayland
+
+A Wayland compositor doesn't let ordinary programs see other windows or type into them, and a program can read the clipboard only while one of its windows has the focus. Some compositors, such as sway and KWin, also offer protocols for taking screenshots, watching the clipboard or sending input to other windows, and don't always check which program uses them.
+
+rembro therefore starts waypipe here with `--secctx`, which asks the compositor to treat the target's programs as it treats sandboxed ones. In sway 1.12, `grim` could take a screenshot from the target without it and is refused with it, and in both sway and KWin 6.8 so is `wl-paste --watch`, which follows the clipboard. The compositor decides what sandboxed programs may do.
+
+This needs waypipe 0.9.2 or later on this machine and a compositor that has the `wp_security_context_manager_v1` protocol. Where either is missing, rembro starts waypipe without `--secctx`, and prints a warning if the compositor offers protocols of that kind. GNOME's compositor has neither the security protocol nor the others, so there is no warning on GNOME.
+
 ## Sound
 
-For `--remote` and `rembro run`, rembro forwards this machine's PulseAudio socket, and its cookie when there is one, to the target. Programs there can then use the sound server as a program running here can, which includes recording from its inputs. `--no-audio` turns this off.
+For `--remote` and `rembro run`, rembro forwards this machine's sound server to the target. Programs there can play sound, but can't record it unless you pass `--microphone`. `--no-audio` forwards no sound at all.
+
+rembro reads the PulseAudio protocol on its way through, and passes on only the commands that it knows playback needs. It answers any other command with "access denied". With `--microphone` it also passes on those that recording needs. With or without the flag, the target can't load modules into the sound server, which could write files or open ports here, and can't change the volume of this machine's outputs, its default devices, or other programs' sound. Programs can set the volume of their own streams, which also moves the output's volume where PulseAudio's `flat-volumes` setting is on (it is off by default).
+
+`--microphone` lets programs in the target record from every source that the sound server has. Those include the monitor of each output, which carries whatever this machine plays. Without the flag, programs find no sources, so a browser in the target reports that there is no microphone. rembro prints a message the first time a program tries to record anyway.
+
+Some things about this machine still reach a target that can only play sound: the names and settings of its outputs, the names of the default output and input, notice that something in the sound server has changed (such as another program starting to play), and the user name and host name under which the sound server runs. The sound server's cookie stays here.
+
+Programs can describe their streams with properties such as a title or a role. rembro removes the properties that it doesn't know, because some of them make the sound server act: PipeWire writes a stream's sound to the file that `debug.wav-path` names, and PulseAudio loads the filter module that `filter.apply` names.
 
 ## Trusting the target's CA certificates
 

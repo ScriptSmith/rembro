@@ -45,7 +45,7 @@ Docker sbx sandboxes are an example of why the direct default exists. Their envi
 
 `--display auto` uses Wayland through waypipe when this session is Wayland and waypipe is installed here, and X11 otherwise. When this machine has neither, as on macOS without XQuartz or on Windows without an X server, and the target has a display of its own, such as WSLg's in a WSL distribution, programs use the target's display and rembro forwards none. If the target has no waypipe, rembro copies in a static build (about 2 MB) and keeps it next to the agent. When it can't provide one, for example on an architecture it has no build for, it says so and uses X11. `--display wayland` and `--display x11` force one or the other.
 
-waypipe runs with `--no-gpu`, since containers rarely have a GPU, and window titles get a `[TARGET]` prefix.
+waypipe runs with `--no-gpu`, since containers rarely have a GPU, and window titles get a `[TARGET]` prefix. The waypipe here also gets `--secctx` when it and the compositor support that, which restricts what the target's programs can do on this desktop ([Security](security.md#wayland)).
 
 For X11, rembro listens on `127.0.0.1:60NN` in the target, sets `DISPLAY=127.0.0.1:NN` and `XAUTHORITY` for the program, and relays each connection to this machine's X server. It reaches the X server through the socket that `DISPLAY` names, which on macOS is a path to XQuartz's socket, or over TCP, which is how Windows X servers listen (`DISPLAY=127.0.0.1:0` means port 6000). By default the program gets an untrusted cookie, as with `ssh -X`. [Security](security.md#x11) describes what that allows and what `--x11-trusted` changes.
 
@@ -57,7 +57,9 @@ When the target has no usable `XDG_RUNTIME_DIR`, rembro sets it to the session's
 
 ## Sound
 
-Sound from the target plays here through this machine's PulseAudio server, or PipeWire's PulseAudio server, when one is running. rembro forwards it (the first server in `$PULSE_SERVER`, which may be a `unix:` socket or a `tcp:` address, or else `$XDG_RUNTIME_DIR/pulse/native`) to a socket in the session's directory in the target, and sets `PULSE_SERVER` and `PULSE_COOKIE` for the program. `--no-audio` turns this off.
+Sound from the target plays here through this machine's PulseAudio server, or PipeWire's PulseAudio server, when one is running. rembro forwards it (the first server in `$PULSE_SERVER`, which may be a `unix:` socket or a `tcp:` address, or else `$XDG_RUNTIME_DIR/pulse/native`) to a socket in the session's directory in the target, and sets `PULSE_SERVER` for the program. `--no-audio` turns this off.
+
+rembro follows the PulseAudio protocol in both directions, and refuses the commands that playback doesn't need, or with `--microphone`, that playback and recording don't need. [Security](security.md#sound) describes what that leaves the target. It passes sound on as it arrives, without waiting for the whole of a frame. It also turns off the protocol's shared memory, which can't work between two machines, and sends this machine's cookie to the sound server itself. `PULSE_COOKIE` in the target names a file of zeros, so that programs there don't create a cookie in the home directory.
 
 ## Lifecycle
 

@@ -13,6 +13,7 @@ mod local;
 mod mux;
 mod profile;
 mod proto;
+mod pulse;
 mod remote;
 mod run;
 mod socks;
@@ -20,6 +21,7 @@ mod stealth;
 mod sys;
 mod target;
 mod util;
+mod wayland;
 mod x11;
 mod x11sec;
 

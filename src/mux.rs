@@ -64,6 +64,7 @@ impl Sock {
         loop {
             let (b, peer) = l.accept()?;
             if peer == ours {
+                let _ = a.set_nodelay(true).and(b.set_nodelay(true));
                 return Ok((Sock::Tcp(a), Sock::Tcp(b)));
             }
         }

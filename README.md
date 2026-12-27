@@ -105,7 +105,8 @@ Programs in the target can open pages in rembro's browser through `BROWSER` and 
 
 - With `--debug` and the browser on this machine, a program in the target can read and write your local files, reach servers that this machine can, such as those on its 127.0.0.1, use its camera and microphone, and read the profile's cookies, so use `--remote --debug` for a target you don't trust ([details](docs/security.md#debugging)).
 - `--x11-trusted` gives the target the same access to your X11 display that `ssh -Y` does, and so does an X server that can't make untrusted connections ([details](docs/security.md#x11)).
-- `--remote` and `rembro run` forward this machine's sound server, which programs in the target can record from; `--no-audio` turns it off ([details](docs/security.md#sound)).
+- `--remote` and `rembro run` let programs in the target play sound here. With `--microphone` they can also record from your microphone and record what this machine plays; `--no-audio` turns sound off ([details](docs/security.md#sound)).
+- On Wayland, rembro asks the compositor to restrict the target's programs as it does sandboxed ones. Where that isn't possible and the compositor lets any program take screenshots or watch the clipboard, rembro prints a warning ([details](docs/security.md#wayland)).
 - `--trust-target-ca` lets the target read that profile's HTTPS traffic ([details](docs/security.md#trusting-the-targets-ca-certificates)).
 - On macOS and Windows, rembro can't tell which user connects to its SOCKS server, so other users of this machine can reach the target through it while rembro runs ([details](docs/security.md#the-socks-server)).
 
@@ -114,7 +115,7 @@ Programs in the target can open pages in rembro's browser through `BROWSER` and 
 - [docs/install.md](docs/install.md): the install script, release archives for Linux, macOS and Windows, and Cargo.
 - [docs/usage.md](docs/usage.md): targets, Kubernetes, containers and VMs, browsers, profiles, opening pages, `--debug`, `rembro run`, `rembro install`, displays on macOS and Windows, and every option.
 - [docs/how-it-works.md](docs/how-it-works.md): the agent, its transport, other architectures, networking, display and sound forwarding, reconnects, and building rembro.
-- [docs/security.md](docs/security.md): what the target can see and do, debugging, X11, sound, CA trust and the local SOCKS server.
+- [docs/security.md](docs/security.md): what the target can see and do, debugging, X11, Wayland, sound, CA trust and the local SOCKS server.
 - [docs/bash.md](docs/bash.md): rembro.sh, the core of rembro in a bash script, how it works, and what it leaves out.
 
 ## License
