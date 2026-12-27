@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -280,7 +280,11 @@ pub fn free_port() -> u16 {
 
 /// A server on this machine's loopback that hands each connection to `serve`, in a thread of its own.
 pub fn listen(port: u16, serve: impl Fn(TcpStream) + Send + Sync + 'static) -> SocketAddr {
-    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    // A process that another test is starting may still have the listener that `free_port` opened.
+    let l = wait("the port to be free", || match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+        Err(e) if e.kind() == ErrorKind::AddrInUse => None,
+        l => Some(l.unwrap()),
+    });
     let addr = l.local_addr().unwrap();
     let serve = Arc::new(serve);
     thread::spawn(move || {
