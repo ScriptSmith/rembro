@@ -315,7 +315,8 @@ mod tests {
         };
         outputs.expect(1, [stuck(), stuck()]).unwrap();
         let mut stdout = outputs.open(1, 1).unwrap();
-        let program = thread::spawn(move || stdout.write_all(&vec![0; 5_000_000]));
+        // Windows takes a single write of any size at once, so this makes many, as the agent does.
+        let program = thread::spawn(move || (0..1000).try_for_each(|_| stdout.write_all(&[0; 32 << 10])));
         outputs.send(HostEvent::Agent(Event::Exited { proc: 1, code: Some(0), signal: None }));
         assert!(events.recv_timeout(Duration::from_millis(300)).is_err());
         assert!(!program.is_finished());
