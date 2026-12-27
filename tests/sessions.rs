@@ -11,6 +11,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -404,16 +405,21 @@ fn a_new_agent_takes_the_debugging_port_from_the_last_one() {
 }
 
 #[test]
-fn sessions_that_hang_hold_a_new_one_up_only_once() {
+fn a_new_session_asks_all_the_others_at_once() {
     let sandbox = Sandbox::new();
     let dir = sandbox.path("run/rembro");
     fs::create_dir(&dir).unwrap();
-    let _hung: Vec<_> = (1..=8).map(|n| UnixListener::bind(dir.join(format!("open-{n}.sock"))).unwrap()).collect();
-    let start = Instant::now();
+    let (tx, asked) = mpsc::channel();
+    for n in 1..=8 {
+        let (listener, tx) = (UnixListener::bind(dir.join(format!("open-{n}.sock"))).unwrap(), tx.clone());
+        thread::spawn(move || tx.send(listener.accept().unwrap().0));
+    }
     let session = sandbox.rembro(&["exec:env", "http://localhost:1"]);
+    let asked: Vec<_> = (0..8).map(|_| asked.recv_timeout(PATIENCE).unwrap()).collect();
+    // Asked one after the other, only the last would still wait for an answer.
+    let waiting = asked.into_iter().filter(|mut s| s.write_all(b"no\n").is_ok()).count();
+    assert!(waiting > 1, "{waiting}");
     session.launch(1);
-    // rembro waits two seconds for an agent to answer.
-    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 }
 
 #[test]
