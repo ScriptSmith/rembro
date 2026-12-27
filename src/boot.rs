@@ -94,11 +94,12 @@ fn machine_for(uname: &str) -> Option<u16> {
 
 /// A POSIX sh script that runs a cached agent, or receives one on stdin first. It uses only
 /// directories that are this user's own, since other users can make theirs in /tmp and /dev/shm
-/// first. `-O` is not in POSIX, and a shell without it takes every directory for someone else's.
+/// first, or a link to one. `ls` tells what a directory is and whose it is in one look, because
+/// whoever made it could swap it between two. Nobody else can replace it once it is this user's.
 fn script(hash: &str, size: usize) -> String {
     format!(
         r#"h={hash}; n={size}; u=$(id -u)
-own() {{ [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]; }} 2>/dev/null
+own() {{ set -- $(ls -ldn "$1" 2>/dev/null); case $1,$3 in d*,"$u") ;; *) false;; esac; }}
 make() {{ mkdir -p "$1" && own "$1" && chmod 700 "$1"; }} 2>/dev/null
 set -- "${{XDG_CACHE_HOME:-${{HOME:-/nonexistent}}/.cache}}/rembro" "${{TMPDIR:-/tmp}}/rembro-$u" "/dev/shm/rembro-$u"
 for d do

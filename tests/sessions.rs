@@ -49,7 +49,7 @@ fn an_agent_in_another_users_directory_does_not_run() {
         "target",
         &format!(
             "#!/bin/bash\n\
-             [() {{ if builtin [ \"$1\" = -O ]; then builtin [ \"$2\" != {} ]; else builtin [ \"$@\"; fi; }}\n\
+             ls() {{ if [ \"$2\" = {} ]; then echo drwx------ 2 4242; else command ls \"$@\"; fi; }}\n\
              eval \"$3\"\n",
             sandbox.path("cache/rembro").display()
         ),
