@@ -464,6 +464,13 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
     if stealth.is_some() {
         stealth::check_widevine(s, &browser, &profile_str, false);
     }
+    if browser.family == Family::Epiphany && matches!(net, Net::Proxy { loopback_only: false, .. }) {
+        eprintln!(
+            "rembro: Epiphany can't be kept inside the target as other browsers are: pages in it can use WebRTC from \
+             this machine and learn its addresses, and it looks up here the names of servers that {} can't reach",
+            s.label
+        );
+    }
     // Guards that undo rembro's changes to a profile it did not create, once the browser exits.
     let mut _restore = None;
     let mut _untrust = None;

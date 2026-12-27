@@ -83,6 +83,7 @@ fn the_local_target_gives_browsers_no_proxy() {
         }
         let env = session.launch_env(1);
         assert!(env.contains(&format!("XDG_CONFIG_HOME={}\n", sandbox.path("config").display())), "{name}: {env}");
+        assert!(!session.stderr.text().contains("WebRTC"), "{name}");
         assert!(!env.contains("GSETTINGS_BACKEND") && !env.contains("GIO_USE_PROXY_RESOLVER"), "{name}: {env}");
         if name == "fake-firefox" {
             let profile = args.lines().skip_while(|a| *a != "--profile").nth(1).unwrap();
@@ -108,6 +109,7 @@ fn epiphany_follows_the_proxy_without_asking_to_be_the_default() {
     let settings = fs::read_to_string(Path::new(config).join("glib-2.0/settings/keyfile")).unwrap();
     assert!(settings.contains("[system/proxy/socks]\nhost='127.0.0.1'\n"), "{settings}");
     assert!(settings.contains("\n\n[org/gnome/epiphany]\nask-for-default=false\n"), "{settings}");
+    session.stderr.wait_for("pages in it can use WebRTC from this machine");
 }
 
 #[test]
