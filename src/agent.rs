@@ -13,7 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -83,7 +83,6 @@ pub fn main(args: &[String]) -> ! {
         shim: Mutex::new(None),
         limiter: Mutex::new(Limiter::for_agent()),
         took_over: AtomicBool::new(false),
-        next_proc: AtomicU32::new(1),
         target_proxy: AtomicBool::new(false),
         proxy: ProxyEnv::from_env(),
         spawner: spawner(),
@@ -118,7 +117,6 @@ struct Agent {
     limiter: Mutex<Limiter>,
     /// Whether this agent ended the one that its session had before.
     took_over: AtomicBool,
-    next_proc: AtomicU32,
     target_proxy: AtomicBool,
     proxy: ProxyEnv,
     spawner: Sender<(Command, Sender<io::Result<std::process::Child>>)>,
@@ -289,7 +287,7 @@ impl Agent {
                 let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
                 json!(l.local_addr().map_err(|e| e.to_string())?.port())
             }
-            Call::Spawn { argv, mut env, unset, shim } => {
+            Call::Spawn { proc, argv, mut env, unset, shim, output } => {
                 if shim && let Some((bin, socket)) = self.shim.lock().unwrap().clone() {
                     let path = env
                         .iter()
@@ -302,7 +300,8 @@ impl Agent {
                     env.push(("BROWSER".into(), bin.join("rembro-open").to_string_lossy().into_owned()));
                     env.push((SOCKET_VAR.into(), socket.to_string_lossy().into_owned()));
                 }
-                json!(self.spawn(mux, argv, env, unset)?)
+                self.spawn(mux, proc, argv, env, unset, output)?;
+                Value::Null
             }
             Call::Kill { proc, signal } => {
                 if let Some(&pg) = self.procs.lock().unwrap().get(&proc) {
@@ -513,15 +512,18 @@ impl Agent {
     fn spawn(
         self: &Arc<Self>,
         mux: &Arc<Mux>,
+        id: u32,
         argv: Vec<String>,
         env: Vec<(String, String)>,
         unset: Vec<String>,
-    ) -> Result<u32, String> {
+        output: bool,
+    ) -> Result<(), String> {
         if argv.is_empty() {
             return Err("nothing to run".into());
         }
         let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        let to = || if output { Stdio::piped() } else { Stdio::null() };
+        cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(to()).stderr(to()).process_group(0);
         for k in &unset {
             cmd.env_remove(k);
         }
@@ -539,7 +541,6 @@ impl Agent {
             .recv()
             .map_err(|_| "the agent is shutting down".to_string())?
             .map_err(|e| format!("{}: {e}", argv[0]))?;
-        let id = self.next_proc.fetch_add(1, Ordering::Relaxed);
         let pid = child.id() as i32;
         self.procs.lock().unwrap().insert(id, pid);
         self.groups.lock().unwrap().push(pid);
@@ -549,14 +550,15 @@ impl Agent {
             (1, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
             (2, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
         ] {
-            let Some(pipe) = pipe else { continue };
+            let Some(mut pipe) = pipe else { continue };
             let mux = mux.clone();
             readers.push(thread::spawn(move || {
-                let mut r = io::BufReader::new(pipe);
-                let mut line = Vec::new();
-                while matches!(r.read_until(b'\n', &mut line), Ok(n) if n > 0) {
-                    mux.event(&Event::Output { proc: id, stream, text: String::from_utf8_lossy(&line).into_owned() });
-                    line.clear();
+                let _ = mux.send_stream(&Open::Output { proc: id, stream }, &mut pipe);
+                // The pipe closes here, so that a process that writes more than rembro wants gets
+                // SIGPIPE. Without a connection the agent is about to stop the process, which can
+                // still write while it exits.
+                if mux.is_closed() {
+                    let _ = io::copy(&mut pipe, &mut io::sink());
                 }
             }));
         }
@@ -573,7 +575,7 @@ impl Agent {
             };
             mux.event(&Event::Exited { proc: id, code, signal });
         });
-        Ok(id)
+        Ok(())
     }
 
     fn connect(&self, host: &str, port: u16) -> Result<TcpStream, String> {
@@ -596,7 +598,7 @@ impl Handler for Arc<Agent> {
     fn open(&self, _mux: &Arc<Mux>, target: Value) -> Result<Sock, String> {
         match serde_json::from_value::<Open>(target).map_err(|e| format!("other: {e}"))? {
             Open::Tcp { host, port } => self.connect(&host, port).map(Sock::Tcp),
-            Open::Forward { .. } => Err("other: the agent does not accept forwards".into()),
+            Open::Forward { .. } | Open::Output { .. } => Err("other: only the agent opens these".into()),
             Open::Store { path, size, mode } => {
                 let path = self.path(&path).map_err(|e| format!("other: {e}"))?;
                 let (a, b) = UnixStream::pair().map_err(|e| format!("other: {e}"))?;

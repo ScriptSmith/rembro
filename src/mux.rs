@@ -60,11 +60,12 @@ impl Sock {
         let l = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         let a = TcpStream::connect(l.local_addr()?)?;
         let ours = a.local_addr()?;
+        a.set_nodelay(true)?;
         // Another program could connect first; skip anything that is not our own end.
         loop {
             let (b, peer) = l.accept()?;
             if peer == ours {
-                let _ = a.set_nodelay(true).and(b.set_nodelay(true));
+                b.set_nodelay(true)?;
                 return Ok((Sock::Tcp(a), Sock::Tcp(b)));
             }
         }
@@ -155,7 +156,8 @@ struct Chan {
     unacked: AtomicU32,
     /// Whether we sent EOF, and whether we received it.
     eofs: Mutex<(bool, bool)>,
-    sock: Sock,
+    /// What the channel is joined to here, unless `send_stream` reads something else into it.
+    sock: Option<Sock>,
 }
 
 impl Chan {
@@ -183,10 +185,18 @@ impl Chan {
     }
 
     fn close(&self) {
+        self.end(Shutdown::Both);
+    }
+
+    /// Closes the channel with `Shutdown::Both`, or with `Shutdown::Read`, once what came for it
+    /// has been written out.
+    fn end(&self, how: Shutdown) {
         self.credit.lock().unwrap().1 = true;
         self.cv.notify_all();
         let _ = self.inbox.send(Inbound::Close);
-        self.sock.shutdown(Shutdown::Both);
+        if let Some(s) = &self.sock {
+            s.shutdown(how);
+        }
     }
 
     /// Records an EOF in one direction and reports whether both directions are now done.
@@ -309,40 +319,60 @@ impl Mux {
         mut sock: Sock,
         respond: impl FnOnce(&mut Sock, Result<(), &str>),
     ) -> Result<(), String> {
-        let id = self.next_id();
-        let (tx, rx) = mpsc::channel();
-        self.opens.lock().unwrap().insert(id, tx);
-        let (chan, inbox) = match self.insert(id, &sock) {
-            Ok(c) => c,
-            Err(e) => {
-                self.opens.lock().unwrap().remove(&id);
-                respond(&mut sock, Err(&e));
-                return Err(e);
-            }
-        };
-        if self.is_closed() {
-            self.opens.lock().unwrap().remove(&id);
-            self.chans.lock().unwrap().remove(&id);
-            respond(&mut sock, Err("other: the connection to the agent closed"));
-            return Err("the connection to the agent closed".into());
-        }
-        self.send(OPEN, id, &serde_json::to_vec(target).unwrap());
-        let result = rx.recv().unwrap_or_else(|_| Err("the connection to the agent closed".into()));
-        match result {
-            Ok(()) => {
+        match self.request(target, Some(&sock)) {
+            Ok((id, chan, inbox)) => {
                 respond(&mut sock, Ok(()));
                 self.run(id, chan, inbox, sock);
                 Ok(())
             }
             Err(e) => {
-                self.chans.lock().unwrap().remove(&id);
                 respond(&mut sock, Err(&e));
                 Err(e)
             }
         }
     }
 
-    fn insert(&self, id: u32, sock: &Sock) -> Result<(Arc<Chan>, Receiver<Inbound>), String> {
+    /// Opens a channel to `target` and sends on it what `r` gives, until `r` ends or the other
+    /// side has had enough. Everything is on its way when this returns, so an event sent after
+    /// that also arrives after it.
+    #[cfg(target_os = "linux")]
+    pub fn send_stream(self: &Arc<Self>, target: &impl Serialize, r: &mut impl Read) -> Result<(), String> {
+        let (id, chan, inbox) = self.request(target, None)?;
+        let mux = self.clone();
+        // The other side has nothing to send, so anything from it means that it is done.
+        thread::spawn(move || {
+            let _ = inbox.recv();
+            mux.close_chan(id, true);
+        });
+        self.send_from(id, &chan, r);
+        Ok(())
+    }
+
+    /// Asks the other side to connect a new channel to `target`, and waits for its answer.
+    fn request(
+        &self,
+        target: &impl Serialize,
+        sock: Option<&Sock>,
+    ) -> Result<(u32, Arc<Chan>, Receiver<Inbound>), String> {
+        let id = self.next_id();
+        let (tx, rx) = mpsc::channel();
+        self.opens.lock().unwrap().insert(id, tx);
+        let result = self.insert(id, sock).and_then(|(chan, inbox)| {
+            if self.is_closed() {
+                return Err("other: the connection to the agent closed".into());
+            }
+            self.send(OPEN, id, &serde_json::to_vec(target).unwrap());
+            rx.recv().unwrap_or_else(|_| Err("other: the connection to the agent closed".into()))?;
+            Ok((id, chan, inbox))
+        });
+        if result.is_err() {
+            self.opens.lock().unwrap().remove(&id);
+            self.chans.lock().unwrap().remove(&id);
+        }
+        result
+    }
+
+    fn insert(&self, id: u32, sock: Option<&Sock>) -> Result<(Arc<Chan>, Receiver<Inbound>), String> {
         let (tx, rx) = mpsc::channel();
         let chan = Arc::new(Chan {
             credit: Mutex::new((WINDOW_SIZE, false)),
@@ -350,7 +380,7 @@ impl Mux {
             inbox: tx,
             unacked: AtomicU32::new(0),
             eofs: Mutex::new((false, false)),
-            sock: sock.try_clone().map_err(|e| format!("other: {e}"))?,
+            sock: sock.map(Sock::try_clone).transpose().map_err(|e| format!("other: {e}"))?,
         });
         self.chans.lock().unwrap().insert(id, chan.clone());
         Ok((chan, rx))
@@ -384,41 +414,47 @@ impl Mux {
                             mux.finish(id);
                         }
                     }
-                    Inbound::Close => break,
+                    Inbound::Close => {
+                        w.shutdown(Shutdown::Both);
+                        break;
+                    }
                 }
             }
         });
         let mux = self.clone();
         let mut r = sock;
-        thread::spawn(move || {
-            let mut buf = vec![0u8; CHUNK];
-            loop {
-                let n = match r.read(&mut buf) {
-                    Ok(n) => n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => return mux.close_chan(id, true),
-                };
-                if chan.is_closed() {
-                    return;
-                }
-                if n == 0 {
-                    mux.send(EOF, id, &[]);
-                    if chan.eof(true) {
-                        mux.finish(id);
-                    }
-                    return;
-                }
-                let mut off = 0;
-                while off < n {
-                    let k = chan.take(n - off);
-                    if k == 0 {
-                        return;
-                    }
-                    mux.send(DATA, id, &buf[off..off + k]);
-                    off += k;
-                }
+        thread::spawn(move || mux.send_from(id, &chan, &mut r));
+    }
+
+    /// Sends what `r` gives until it ends or the channel closes.
+    fn send_from(&self, id: u32, chan: &Chan, r: &mut impl Read) {
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let n = match r.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return self.close_chan(id, true),
+            };
+            if chan.is_closed() {
+                return;
             }
-        });
+            if n == 0 {
+                self.send(EOF, id, &[]);
+                if chan.eof(true) {
+                    self.finish(id);
+                }
+                return;
+            }
+            let mut off = 0;
+            while off < n {
+                let k = chan.take(n - off);
+                if k == 0 {
+                    return;
+                }
+                self.send(DATA, id, &buf[off..off + k]);
+                off += k;
+            }
+        }
     }
 
     /// Ends a channel whose two directions both reached EOF.
@@ -444,10 +480,14 @@ impl Mux {
             Err(e) => return self.send(OPEN_ERR, id, format!("other: {e}").as_bytes()),
         };
         match self.handler.open(self, target) {
-            Ok(sock) => match self.insert(id, &sock) {
+            Ok(sock) => match self.insert(id, Some(&sock)) {
                 Ok((chan, inbox)) => {
                     self.send(OPEN_OK, id, &[]);
                     self.run(id, chan, inbox, sock);
+                    // `teardown` may have come before the channel was there to close.
+                    if self.is_closed() {
+                        self.close_chan(id, false);
+                    }
                 }
                 Err(e) => self.send(OPEN_ERR, id, e.as_bytes()),
             },
@@ -545,8 +585,9 @@ impl Mux {
             let _ = tx.send(Err("other: the connection to the agent closed".into()));
         }
         let chans: Vec<_> = self.chans.lock().unwrap().drain().map(|(_, c)| c).collect();
+        // What came before the connection closed still gets to where it was going.
         for c in chans {
-            c.close();
+            c.end(Shutdown::Read);
         }
         self.shutdown();
     }

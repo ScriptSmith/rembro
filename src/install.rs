@@ -8,7 +8,7 @@
 use crate::cli::Install;
 use crate::host::{self, HostEvent, Session};
 use crate::proto::{Call, Event};
-use crate::sys;
+use crate::{output, sys};
 
 const SCRIPT: &str = r#"
 b=$1
@@ -68,12 +68,9 @@ pub fn run(i: &Install, s: &Session) -> Result<i32, String> {
     }
     let argv = ["sh", "-c", SCRIPT, "rembro-install", &i.browser].map(String::from).to_vec();
     let env = vec![("DEBIAN_FRONTEND".into(), "noninteractive".into())];
-    let proc: u32 = s.call(&Call::Spawn { argv, env, unset: Vec::new(), shim: false })?;
+    let proc = s.spawn(argv, env, Vec::new(), false, Some(output::sinks(false)))?;
     loop {
         match s.events.recv() {
-            Ok(HostEvent::Agent(Event::Output { proc: p, stream, text })) if p == proc => {
-                host::relay_output(stream, &text);
-            }
             Ok(HostEvent::Agent(Event::Exited { proc: p, code, signal })) if p == proc => {
                 return Ok(host::exit_code(code, signal));
             }

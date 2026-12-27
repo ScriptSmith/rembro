@@ -43,13 +43,17 @@ pub enum Call {
         port: u16,
     },
     FreePort,
-    /// Starts a process. With `shim`, its BROWSER and xdg-open hand URLs back to this session.
+    /// Starts a process, which rembro numbers. With `output`, the agent opens its stdout and
+    /// stderr to rembro as `Open::Output`, and otherwise they are thrown away. With `shim`, its
+    /// BROWSER and xdg-open hand URLs back to this session.
     Spawn {
+        proc: u32,
         argv: Vec<String>,
         env: Vec<(String, String)>,
         unset: Vec<String>,
         #[serde(default)]
         shim: bool,
+        output: bool,
     },
     Kill {
         proc: u32,
@@ -128,6 +132,9 @@ pub enum Open {
     Tcp { host: String, port: u16 },
     /// Opened by the agent: a connection accepted on a `Call::Listen` listener.
     Forward { id: u32 },
+    /// Opened by the agent, once for each: the output of a process; `stream` is 1 for stdout
+    /// and 2 for stderr. When rembro ends the channel first, the process's pipe closes.
+    Output { proc: u32, stream: u8 },
     /// Opened by rembro: the agent writes the next `size` bytes to `path`, then answers
     /// "ok" or an error message and closes.
     Store { path: String, size: u64, mode: u32 },
@@ -136,21 +143,10 @@ pub enum Open {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Event {
-    /// A line of a process's output; `stream` is 1 for stdout and 2 for stderr.
-    Output {
-        proc: u32,
-        stream: u8,
-        text: String,
-    },
-    Exited {
-        proc: u32,
-        code: Option<i32>,
-        signal: Option<i32>,
-    },
+    /// Follows the ends of the process's `Open::Output` channels.
+    Exited { proc: u32, code: Option<i32>, signal: Option<i32> },
     /// A program in the target asked to open this http or https URL.
-    Open {
-        url: String,
-    },
+    Open { url: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

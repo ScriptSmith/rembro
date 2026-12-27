@@ -11,6 +11,7 @@ mod install;
 mod label;
 mod local;
 mod mux;
+mod output;
 mod profile;
 mod proto;
 mod pulse;

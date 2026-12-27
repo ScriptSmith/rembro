@@ -20,6 +20,7 @@ use crate::boot::{self, AgentBin};
 use crate::browser::{Family, Resolved};
 use crate::cli::{Browse, Cli, Command, Common};
 use crate::mux::{Handler, Mux, Sock};
+use crate::output::{Outputs, Sink};
 use crate::proto::{Addr, Call, Event, Info, Open, PROTOCOL};
 use crate::target::Target;
 use crate::util::PortSpec;
@@ -117,7 +118,7 @@ impl Events {
 #[derive(Clone)]
 pub struct HostHandler {
     forwards: Arc<Mutex<HashMap<u32, Endpoint>>>,
-    events: Sender<HostEvent>,
+    outputs: Arc<Outputs>,
     link: u32,
 }
 
@@ -132,10 +133,15 @@ impl Handler for HostHandler {
         Err("rembro does not take requests from the agent".into())
     }
 
-    // The agent can reach only the endpoints this session registered.
+    // The agent can reach only the endpoints this session registered, and send only the output
+    // of programs that rembro started.
     fn open(&self, _mux: &Arc<Mux>, target: Value) -> Result<Sock, String> {
-        let Ok(Open::Forward { id }) = serde_json::from_value::<Open>(target) else {
-            return Err("other: not permitted".into());
+        let id = match serde_json::from_value(target) {
+            Ok(Open::Forward { id }) => id,
+            Ok(Open::Output { proc, stream }) => {
+                return self.outputs.open(proc, stream).ok_or("other: not permitted".into());
+            }
+            _ => return Err("other: not permitted".into()),
         };
         let forwards = self.forwards.lock().unwrap();
         match forwards.get(&id) {
@@ -164,15 +170,13 @@ impl Handler for HostHandler {
             Ok(Event::Open { url }) if !util::is_web_url(&url) => {
                 eprintln!("rembro: ignored a request from the target to open something that is not an http(s) URL");
             }
-            Ok(e) => {
-                let _ = self.events.send(HostEvent::Agent(e));
-            }
+            Ok(e) => self.outputs.send(HostEvent::Agent(e)),
             Err(_) => {}
         }
     }
 
     fn closed(&self) {
-        let _ = self.events.send(HostEvent::AgentClosed(self.link));
+        self.outputs.send(HostEvent::AgentClosed(self.link));
     }
 }
 
@@ -319,6 +323,29 @@ impl Session {
         self.conn.call(call)
     }
 
+    /// Starts a program in the target and returns its number. With `output`, its
+    /// `Event::Exited` comes once all its output has gone there.
+    pub fn spawn(
+        &self,
+        argv: Vec<String>,
+        env: Vec<(String, String)>,
+        unset: Vec<String>,
+        shim: bool,
+        output: Option<[Sink; 2]>,
+    ) -> Result<u32, String> {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let proc = NEXT.fetch_add(1, Ordering::Relaxed);
+        let spawn = Call::Spawn { proc, argv, env, unset, shim, output: output.is_some() };
+        if let Some(sinks) = output {
+            self.handler.outputs.expect(proc, sinks)?;
+        }
+        if let Err(e) = self.call::<Value>(&spawn) {
+            self.handler.outputs.forget(proc);
+            return Err(e);
+        }
+        Ok(proc)
+    }
+
     /// Starts connecting again in the background, unless that is under way; a
     /// `HostEvent::Reconnected` follows.
     pub fn reconnect(&self) {
@@ -368,6 +395,7 @@ impl Session {
     }
 
     fn close(self) {
+        self.handler.outputs.hurry();
         self.stopping.store(true, Ordering::SeqCst);
         if let Some(link) = self.link.lock().unwrap().take() {
             link.close();
@@ -421,17 +449,18 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
         return Err(boot::LOCAL_NEEDS_LINUX.into());
     }
     let (tx, rx) = mpsc::channel();
+    let outputs = Outputs::new(tx.clone());
+    let signals = outputs.clone();
     // This must come before any other thread starts.
-    let signals = Mutex::new(tx.clone());
     sys::on_signals(move |sig| {
         if !READY.load(Ordering::SeqCst) {
             std::process::exit(128 + sig);
         }
         SIGNAL.store(sig, Ordering::SeqCst);
-        let _ = signals.lock().unwrap().send(HostEvent::Signal(sig));
+        signals.signal(sig);
     });
     let bin = Arc::new(AgentBin::load(common.agent.as_deref(), common.verbose)?);
-    let handler = Arc::new(HostHandler { forwards: Arc::default(), events: tx.clone(), link: 0 });
+    let handler = Arc::new(HostHandler { forwards: Arc::default(), outputs, link: 0 });
     let link = Link::start(&target, &bin, &handler, common.verbose)?;
     let info = link.info.clone();
     if common.verbose {
@@ -640,6 +669,7 @@ pub fn announce_debug(s: &Session, family: Family, port: u16) -> Option<String> 
 
 /// Asks the program to exit, and kills it if it has not within a few seconds.
 pub fn wait_exit(s: &Session, mut exited: impl FnMut(&HostEvent) -> bool, term: impl Fn(i32)) {
+    s.handler.outputs.hurry();
     term(sys::SIGTERM);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -655,18 +685,6 @@ pub fn wait_exit(s: &Session, mut exited: impl FnMut(&HostEvent) -> bool, term: 
 
 pub fn exit_code(code: Option<i32>, signal: Option<i32>) -> i32 {
     code.unwrap_or_else(|| 128 + signal.unwrap_or(0))
-}
-
-/// Prints a program's output line from the target to the matching stream here.
-pub fn relay_output(stream: u8, text: &str) {
-    use std::io::Write;
-    if stream == 1 {
-        let mut out = std::io::stdout().lock();
-        let _ = out.write_all(text.as_bytes());
-        let _ = out.flush();
-    } else {
-        let _ = std::io::stderr().lock().write_all(text.as_bytes());
-    }
 }
 
 #[cfg(test)]

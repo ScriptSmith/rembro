@@ -7,6 +7,8 @@ use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,11 +17,12 @@ use crate::cli::{Browse, DisplayArg, GuiOpts, ProfileArg};
 use crate::host::{self, Conn, Endpoint, HostEvent, Limiter, PULSE_ID, Session, Stopped, WAYLAND_ID, X11_ID};
 use crate::local::TempDir;
 use crate::mux::Sock;
+use crate::output::{Lines, Sink};
 use crate::proto::{Addr, Call, Event, Open, Opened, ProfileSpec};
 use crate::target::Target;
 use crate::util::{self, PortSpec};
 use crate::wayland::Compositor;
-use crate::{fetch, profile, pulse, stealth, sys, x11};
+use crate::{fetch, output, profile, pulse, stealth, sys, x11};
 
 fn resolve(s: &Session, choice: &str, family: Option<Family>) -> Result<Resolved, String> {
     let choices = browser::choices(choice, family, browser::Os::Linux)?;
@@ -537,14 +540,18 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         };
         write(s, &path, data, 0o644)?;
     }
-    let spawn = |argv: Vec<String>, env: Vec<(String, String)>, unset: Vec<String>| -> Result<u32, String> {
+    let spawn = |argv: Vec<String>, env: Vec<(String, String)>, unset: Vec<String>, output: Option<[Sink; 2]>| {
         let mut full = gui.wrapper.clone();
         full.extend(argv);
         let mut all_env = gui.env.clone();
         all_env.extend(env);
-        s.call(&Call::Spawn { argv: full, env: all_env, unset, shim: true })
+        s.spawn(full, all_env, unset, true, output)
     };
-    let proc = spawn(launch.argv, launch.env, launch.unset)?;
+    let mut sinks = output::sinks(s.quiet);
+    if debug_port.is_some() && browser.family == Family::Chromium {
+        sinks = announce_banner(sinks);
+    }
+    let proc = spawn(launch.argv, launch.env, launch.unset, Some(sinks))?;
     if let Some(port) = debug_port
         && !launch.later.is_empty()
     {
@@ -567,7 +574,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             return;
         }
         if let Ok(l) = launch_for(&[url.to_string()], false)
-            && let Err(e) = spawn(l.argv, l.env, l.unset)
+            && let Err(e) = spawn(l.argv, l.env, l.unset, None)
         {
             eprintln!("rembro: could not open {url}: {e}");
         }
@@ -576,24 +583,9 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         host::watch_ports(s, ports.clone(), exclude.clone(), seen);
     }
 
-    let mut announced = debug_port.is_none();
     let mut limiter = Limiter::new();
     loop {
         match s.events.recv() {
-            Ok(HostEvent::Agent(Event::Output { proc: p, stream, text })) => {
-                if p == proc
-                    && !announced
-                    && let Some(url) = debug_banner(&text)
-                {
-                    announced = true;
-                    if browser.family == Family::Chromium {
-                        println!("  {url}");
-                    }
-                }
-                if !s.quiet && p == proc {
-                    host::relay_output(stream, &text);
-                }
-            }
             Ok(HostEvent::Agent(Event::Exited { proc: p, code, signal })) if p == proc => {
                 let status = host::exit_code(code, signal);
                 if status != 0 && gui_kind == Gui::Wayland && started.elapsed() < Duration::from_secs(20) {
@@ -661,10 +653,30 @@ pub fn chromium_major(version: &str) -> Option<u32> {
         .ok()
 }
 
-/// The endpoint in a browser's "listening" line, if `line` is one.
-fn debug_banner(line: &str) -> Option<&str> {
-    let line = line.trim_end();
-    line.strip_prefix("DevTools listening on ").or_else(|| line.strip_prefix("WebDriver BiDi listening on "))
+/// Prints the endpoint in Chromium's "listening" line when it comes, whichever stream it is on.
+fn announce_banner(sinks: [Sink; 2]) -> [Sink; 2] {
+    let announced = Arc::new(AtomicBool::new(false));
+    sinks.map(|mut sink| -> Sink {
+        let announced = announced.clone();
+        let mut lines = Lines::default();
+        Box::new(move |data| {
+            if !announced.load(Ordering::Relaxed) {
+                lines.feed(data, |line| {
+                    if let Some(url) = debug_banner(line)
+                        && !announced.swap(true, Ordering::Relaxed)
+                    {
+                        let _ = writeln!(std::io::stdout(), "  {url}");
+                    }
+                });
+            }
+            sink(data)
+        })
+    })
+}
+
+/// The endpoint in Chromium's "listening" line, if `line` is one.
+fn debug_banner(line: &[u8]) -> Option<&str> {
+    std::str::from_utf8(line).ok()?.trim_end().strip_prefix("DevTools listening on ")
 }
 
 #[cfg(test)]

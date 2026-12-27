@@ -11,9 +11,36 @@ pub use imp::*;
 pub const SIGKILL: i32 = 9;
 pub const SIGTERM: i32 = 15;
 
+/// Decodes text that comes in pieces. An unfinished character at the end waits in `rest` for
+/// the next piece.
+#[cfg(any(windows, test))]
+fn decode(rest: &mut Vec<u8>, data: &[u8]) -> String {
+    rest.extend_from_slice(data);
+    let bytes = std::mem::take(rest);
+    let mut left = bytes.as_slice();
+    let mut text = String::new();
+    loop {
+        let e = match std::str::from_utf8(left) {
+            Ok(s) => return text + s,
+            Err(e) => e,
+        };
+        let (valid, after) = left.split_at(e.valid_up_to());
+        text.push_str(&String::from_utf8_lossy(valid));
+        let Some(n) = e.error_len() else {
+            *rest = after.to_vec();
+            return text;
+        };
+        text.push(char::REPLACEMENT_CHARACTER);
+        left = &after[n..];
+    }
+}
+
 #[cfg(unix)]
 mod imp {
     use super::*;
+    use std::io::{self, ErrorKind, Write};
+    use std::mem::ManuallyDrop;
+    use std::os::fd::FromRawFd;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::time::{Duration, Instant};
@@ -114,6 +141,30 @@ mod imp {
         (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
     }
 
+    /// rembro's own stdout (1) or stderr (2), without the lock and the buffer that `println!`
+    /// uses, since a write that nobody reads would hold them.
+    pub struct StdStream(ManuallyDrop<fs::File>);
+
+    impl StdStream {
+        pub fn new(stream: u8) -> StdStream {
+            StdStream(ManuallyDrop::new(unsafe { fs::File::from_raw_fd(stream.into()) }))
+        }
+
+        pub fn print(&mut self, mut data: &[u8]) -> io::Result<()> {
+            while !data.is_empty() {
+                match self.0.write(data) {
+                    Ok(0) => return Err(ErrorKind::WriteZero.into()),
+                    Ok(n) => data = &data[n..],
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    // Another program that shares the terminal or pipe can make it non-blocking.
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(10)),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        }
+    }
+
     pub fn hostname() -> String {
         let mut buf = [0u8; 256];
         if unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) } != 0 {
@@ -173,6 +224,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use std::io::{self, IsTerminal, Write};
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
     use std::sync::OnceLock;
@@ -255,6 +307,38 @@ mod imp {
         }
     }
 
+    /// rembro's own stdout (1) or stderr (2).
+    pub struct StdStream {
+        stream: u8,
+        console: bool,
+        rest: Vec<u8>,
+    }
+
+    impl StdStream {
+        pub fn new(stream: u8) -> StdStream {
+            let console = if stream == 1 { io::stdout().is_terminal() } else { io::stderr().is_terminal() };
+            StdStream { stream, console, rest: Vec::new() }
+        }
+
+        pub fn print(&mut self, data: &[u8]) -> io::Result<()> {
+            // Rust refuses to write anything but UTF-8 to a console.
+            let text;
+            let data = if self.console {
+                text = decode(&mut self.rest, data);
+                text.as_bytes()
+            } else {
+                data
+            };
+            if self.stream == 1 {
+                let mut out = io::stdout().lock();
+                out.write_all(data)?;
+                out.flush()
+            } else {
+                io::stderr().lock().write_all(data)
+            }
+        }
+    }
+
     pub fn hostname() -> String {
         std::env::var("COMPUTERNAME").unwrap_or_default()
     }
@@ -299,6 +383,16 @@ mod tests {
         own_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         (child.id(), std::thread::spawn(move || child.wait().unwrap()))
+    }
+
+    #[test]
+    fn text_in_pieces() {
+        let mut rest = Vec::new();
+        let mut decode = |data: &[u8]| decode(&mut rest, data);
+        assert_eq!(decode("a\u{20ac}b".as_bytes()), "a\u{20ac}b");
+        assert_eq!([decode(b"a\xe2"), decode(b"\x82"), decode(b"\xacb")], ["a", "", "\u{20ac}b"]);
+        assert_eq!(decode(b"\xff\xfea\xe2\x82b\xe2"), "\u{fffd}\u{fffd}a\u{fffd}b");
+        assert_eq!(decode(b"c"), "\u{fffd}c");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use crate::cli::{Common, Run};
 use crate::host::{self, HostEvent, Limiter, Session};
 use crate::proto::{Call, Event};
-use crate::{profile, remote, sys};
+use crate::{output, profile, remote, sys};
 
 pub fn run(r: &Run, s: &Session, common: &Common) -> Result<i32, String> {
     // Links from the program open in one browser here, with a profile of their own unless
@@ -29,16 +29,11 @@ pub fn run(r: &Run, s: &Session, common: &Common) -> Result<i32, String> {
         argv.extend(["sh", "-c", "\"$@\"; s=$?; echo $s > \"$0\"; exit $s", &status_file].map(String::from));
     }
     argv.extend(r.command.iter().cloned());
-    let proc: u32 = s.call(&Call::Spawn { argv, env: gui.env.clone(), unset: Vec::new(), shim: true })?;
+    let proc = s.spawn(argv, gui.env.clone(), Vec::new(), true, Some(output::sinks(s.quiet)))?;
 
     let mut limiter = Limiter::new();
     loop {
         match s.events.recv() {
-            Ok(HostEvent::Agent(Event::Output { proc: p, stream, text })) if p == proc => {
-                if !s.quiet {
-                    host::relay_output(stream, &text);
-                }
-            }
             Ok(HostEvent::Agent(Event::Exited { proc: p, code, signal })) if p == proc => {
                 if !gui.wrapper.is_empty()
                     && let Ok(Some(data)) = s.call::<Option<Vec<u8>>>(&Call::ReadFile { path: status_file })
