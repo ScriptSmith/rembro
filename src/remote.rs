@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::browser::{self, Edit, Family, Gui, Net, Plan, Resolved};
 use crate::cli::{Browse, DisplayArg, GuiOpts, ProfileArg};
-use crate::host::{self, Conn, Endpoint, HostEvent, Limiter, PULSE_ID, Session, Stopped, WAYLAND_ID, X11_ID};
+use crate::host::{self, Conn, Endpoint, HostEvent, Limiter, PULSE_ID, Session, WAYLAND_ID, X11_ID};
 use crate::local::TempDir;
 use crate::mux::Sock;
 use crate::output::{Lines, Sink};
@@ -50,14 +50,18 @@ fn host_has(cmd: &str) -> bool {
 }
 
 /// Copies `data` to `path` in the target.
-pub fn upload(s: &Session, data: &[u8], path: &str, mode: u32) -> Result<(), String> {
-    let (a, mut b) = Sock::pair().map_err(|e| e.to_string())?;
+pub fn upload(s: &Session, data: Vec<u8>, path: &str, mode: u32) -> Result<(), String> {
+    let mux = s.conn.mux();
     let store = Open::Store { path: path.into(), size: data.len() as u64, mode };
-    s.conn.mux().open(&store, a, |_, _| ())?;
-    b.write_all(data).map_err(|e| format!("upload: {e}"))?;
-    b.shutdown(Shutdown::Write);
-    let mut reply = String::new();
-    let _ = b.read_to_string(&mut reply);
+    let reply = host::until_signal(move || {
+        let (a, mut b) = Sock::pair().map_err(|e| e.to_string())?;
+        mux.open(&store, a, |_, _| ())?;
+        b.write_all(&data).map_err(|e| format!("upload: {e}"))?;
+        b.shutdown(Shutdown::Write);
+        let mut reply = String::new();
+        let _ = b.read_to_string(&mut reply);
+        Ok(reply)
+    })?;
     if reply.trim() == "ok" { Ok(()) } else { Err(format!("upload to {path} failed: {}", reply.trim())) }
 }
 
@@ -66,14 +70,15 @@ fn target_waypipe(s: &Session) -> Result<String, String> {
     if let Some(p) = find(s, "waypipe")? {
         return Ok(p);
     }
-    let local = fetch::tool("waypipe", &s.info.arch, s.verbose)?;
+    let (arch, verbose) = (s.info.arch.clone(), s.verbose);
+    let local = host::until_signal(move || fetch::tool("waypipe", &arch, verbose))?;
     let data = fs::read(&local).map_err(|e| format!("cannot read {}: {e}", local.display()))?;
     let path = format!("{}/waypipe-{}", s.info.agent_dir, &fetch::hex(&fetch::sha256(&data))[..16]);
     if s.call::<Option<u64>>(&Call::Stat { path: path.clone() })? != Some(data.len() as u64) {
         if s.verbose {
             eprintln!("rembro: copying waypipe to {} ({} KiB)", s.label, data.len() / 1024);
         }
-        upload(s, &data, &path, 0o755)?;
+        upload(s, data, &path, 0o755)?;
     }
     Ok(path)
 }
@@ -182,7 +187,7 @@ fn no_display() -> (&'static str, &'static str) {
 }
 
 /// Picks how windows are shown. None means no display.
-fn choose_display(opts: &GuiOpts, s: &Session, required: bool) -> Result<Option<Shown>, Stopped> {
+fn choose_display(opts: &GuiOpts, s: &Session, required: bool) -> Result<Option<Shown>, String> {
     if opts.display == DisplayArg::None {
         return Ok(None);
     }
@@ -191,12 +196,12 @@ fn choose_display(opts: &GuiOpts, s: &Session, required: bool) -> Result<Option<
     if opts.display != DisplayArg::X11 && wayland_here {
         let through_waypipe = Compositor::from_env().and_then(|compositor| match target_waypipe(s) {
             Ok(path) => Ok(Shown::Wayland(path, compositor)),
-            Err(e) => Err(format!("{} has no waypipe, and rembro could not provide one: {e}", s.label).into()),
+            Err(e) => Err(format!("{} has no waypipe, and rembro could not provide one: {e}", s.label)),
         });
         match through_waypipe {
             Ok(shown) => return Ok(Some(shown)),
-            Err(Stopped::Failed(e)) if opts.display == DisplayArg::Auto => eprintln!("rembro: {e}"),
-            Err(stopped) => return Err(stopped),
+            Err(e) if opts.display == DisplayArg::Auto && host::signalled().is_none() => eprintln!("rembro: {e}"),
+            Err(e) => return Err(e),
         }
     } else if opts.display == DisplayArg::Wayland {
         return Err(if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -219,14 +224,14 @@ fn choose_display(opts: &GuiOpts, s: &Session, required: bool) -> Result<Option<
     }
     let (why, hint) = no_display();
     if required {
-        return Err(format!("{why} to show windows on{hint}").into());
+        return Err(format!("{why} to show windows on{hint}"));
     }
     eprintln!("rembro: {why}, so the program runs without one");
     Ok(None)
 }
 
 /// Sets up the display, sound and runtime directory for programs started in `dir`.
-pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Result<GuiSetup, Stopped> {
+pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Result<GuiSetup, String> {
     let mut g = GuiSetup::default();
     if s.info.runtime_dir.is_none() {
         g.env.push(("XDG_RUNTIME_DIR".into(), dir.into()));
@@ -365,10 +370,13 @@ fn debugging_port(command_line: &str) -> Option<u16> {
 
 /// Opens a page in the Chromium listening for CDP on `port` in the target.
 fn new_tab(conn: &Conn, port: u16, url: &str) -> Result<(), String> {
-    let (a, b) = Sock::pair().map_err(|e| e.to_string())?;
-    b.set_timeout(Some(Duration::from_secs(10)));
-    conn.mux().open(&Open::Tcp { host: "127.0.0.1".into(), port }, a, |_, _| ())?;
-    browser::new_tab(b, url)
+    let (mux, url) = (conn.mux(), url.to_string());
+    host::until_signal(move || {
+        let (a, b) = Sock::pair().map_err(|e| e.to_string())?;
+        b.set_timeout(Some(Duration::from_secs(10)));
+        mux.open(&Open::Tcp { host: "127.0.0.1".into(), port }, a, |_, _| ())?;
+        browser::new_tab(b, &url)
+    })
 }
 
 /// Opens pages in the headless Chromium in the target once its debugging port answers.
@@ -416,10 +424,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         );
         gui_opts.display = DisplayArg::X11;
     }
-    let gui = match setup_gui(s, &gui_opts, &dir, !b.headless) {
-        Ok(gui) => gui,
-        Err(stopped) => return stopped.result(),
-    };
+    let gui = setup_gui(s, &gui_opts, &dir, !b.headless)?;
     let gui_kind = if b.headless { Gui::Headless } else { gui.gui.unwrap_or(Gui::X11) };
     if stealth.is_some() {
         stealth::check_webgl(s, browser.family, gui_kind, &b.browser_args);
@@ -613,9 +618,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
                         matches!(e, HostEvent::AgentClosed(_))
                             || matches!(e, HostEvent::Agent(Event::Exited { proc: p, .. }) if *p == proc)
                     },
-                    |sig| {
-                        let _ = s.call::<serde_json::Value>(&Call::Kill { proc, signal: sig });
-                    },
+                    |sig| s.kill(proc, sig),
                 );
                 return Ok(128 + sig);
             }

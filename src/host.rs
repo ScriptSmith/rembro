@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::boot::{self, AgentBin};
@@ -267,9 +268,10 @@ impl Link {
         Ok(Link { id, mux, child, info })
     }
 
-    fn close(mut self) {
+    /// Closes the connection, and waits up to `limit` for the agent to clean up and exit.
+    fn close(mut self, limit: Duration) {
         self.mux.shutdown();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.child.try_wait() {
                 return;
@@ -289,8 +291,11 @@ impl Conn {
         self.0.read().unwrap().clone()
     }
 
-    pub fn call<T: serde::de::DeserializeOwned>(&self, call: &Call) -> Result<T, String> {
-        self.mux().call(call)
+    /// Makes a call, which a signal ends.
+    pub fn call<T: DeserializeOwned + Send + 'static>(&self, call: &Call) -> Result<T, String> {
+        let mux = self.mux();
+        let call = serde_json::to_value(call).map_err(|e| e.to_string())?;
+        until_signal(move || mux.call(&call))
     }
 }
 
@@ -312,6 +317,8 @@ pub struct Session {
     /// Tells background threads (the port watcher, reconnects) to stop.
     pub stopping: Arc<AtomicBool>,
     reconnecting: Cell<bool>,
+    /// Set when `wait_exit` gives up on a program. The agent then probably doesn't answer either.
+    silent: Cell<bool>,
 }
 
 impl Session {
@@ -319,8 +326,13 @@ impl Session {
         self.handler.set_forward(id, endpoint);
     }
 
-    pub fn call<T: serde::de::DeserializeOwned>(&self, call: &Call) -> Result<T, String> {
+    pub fn call<T: DeserializeOwned + Send + 'static>(&self, call: &Call) -> Result<T, String> {
         self.conn.call(call)
+    }
+
+    /// Sends a signal to a program in the target, without waiting for the agent to do it.
+    pub fn kill(&self, proc: u32, signal: i32) {
+        self.conn.mux().tell(&Call::Kill { proc, signal });
     }
 
     /// Starts a program in the target and returns its number. With `output`, its
@@ -365,7 +377,7 @@ impl Session {
                 match Link::start(&target, &bin, &handler, verbose) {
                     Ok(link) => {
                         if stop.load(Ordering::SeqCst) {
-                            link.close();
+                            link.close(CLOSE);
                         } else {
                             let _ = tx.send(HostEvent::Reconnected(Box::new(link)));
                         }
@@ -390,7 +402,7 @@ impl Session {
         }
         *self.conn.0.write().unwrap() = link.mux.clone();
         if let Some(old) = self.link.lock().unwrap().replace(*link) {
-            thread::spawn(move || old.close());
+            thread::spawn(move || old.close(CLOSE));
         }
     }
 
@@ -398,49 +410,39 @@ impl Session {
         self.handler.outputs.hurry();
         self.stopping.store(true, Ordering::SeqCst);
         if let Some(link) = self.link.lock().unwrap().take() {
-            link.close();
+            link.close(if self.silent.get() { Duration::from_secs(1) } else { CLOSE });
         }
     }
 }
+
+/// How long the agent gets to stop what it started and delete its files.
+const CLOSE: Duration = Duration::from_secs(5);
 
 /// Set once the session is up; before that a signal ends rembro at once.
 static READY: AtomicBool = AtomicBool::new(false);
 
-/// The last signal since the session came up, or 0.
-static SIGNAL: AtomicI32 = AtomicI32::new(0);
+/// The first signal that told rembro to end since the session came up, or 0.
+static SIGNALLED: AtomicI32 = AtomicI32::new(0);
 
-/// A signal that came since the session was up, for steps that wait for something other than the
-/// session's events.
 pub fn signalled() -> Option<i32> {
-    Some(SIGNAL.load(Ordering::SeqCst)).filter(|&s| s != 0)
+    Some(SIGNALLED.load(Ordering::SeqCst)).filter(|&s| s != 0)
 }
 
-/// Why a step of the setup ended early.
-pub enum Stopped {
-    Failed(String),
-    Signal(i32),
-}
-
-impl From<String> for Stopped {
-    fn from(e: String) -> Stopped {
-        Stopped::Failed(e)
+/// Runs `f`, which waits for the target or for a program here, and stops waiting when a signal
+/// comes, so that one that doesn't answer can't keep the main thread from it.
+pub fn until_signal<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let (tx, rx) = mpsc::channel();
+    if signalled().is_none() {
+        thread::spawn(move || tx.send(f()));
     }
-}
-
-impl From<&str> for Stopped {
-    fn from(e: &str) -> Stopped {
-        Stopped::Failed(e.into())
-    }
-}
-
-impl Stopped {
-    /// What the command that was being set up returns.
-    pub fn result(self) -> Result<i32, String> {
-        match self {
-            Stopped::Failed(e) => Err(e),
-            Stopped::Signal(signal) => Ok(128 + signal),
+    while signalled().is_none() {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    Err("rembro is ending".into())
 }
 
 fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
@@ -456,7 +458,7 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
         if !READY.load(Ordering::SeqCst) {
             std::process::exit(128 + sig);
         }
-        SIGNAL.store(sig, Ordering::SeqCst);
+        let _ = SIGNALLED.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
         signals.signal(sig);
     });
     let bin = Arc::new(AgentBin::load(common.agent.as_deref(), common.verbose)?);
@@ -488,6 +490,7 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
         quiet: common.quiet,
         stopping: Arc::new(AtomicBool::new(false)),
         reconnecting: Cell::new(false),
+        silent: Cell::new(false),
     })
 }
 
@@ -495,13 +498,13 @@ pub fn run(mut cli: Cli) -> Result<i32, String> {
     match &cli.command {
         Some(Command::Run(r)) => {
             let s = connect(&r.target, &cli.common)?;
-            let result = run::run(r, &s, &cli.common);
+            let result = ended(run::run(r, &s, &cli.common));
             s.close();
             result
         }
         Some(Command::Install(i)) => {
             let s = connect(&i.target, &cli.common)?;
-            let result = install::run(i, &s);
+            let result = ended(install::run(i, &s));
             s.close();
             result
         }
@@ -512,11 +515,17 @@ pub fn run(mut cli: Cli) -> Result<i32, String> {
             let ports = PortSpec::parse(&b.ports)?;
             b.debug_port()?;
             let s = connect(&target, &cli.common)?;
-            let result = if b.remote { remote::run(b, &s, &ports) } else { local::run(b, &s, &ports) };
+            let result = ended(if b.remote { remote::run(b, &s, &ports) } else { local::run(b, &s, &ports) });
             s.close();
             result
         }
     }
+}
+
+/// The result of a session, which is the signal's when one came: it can end a call halfway, and
+/// what follows from that is no error of the session's.
+fn ended(result: Result<i32, String>) -> Result<i32, String> {
+    signalled().map_or(result, |sig| Ok(128 + sig))
 }
 
 /// URLs for the HTTP servers listening on the target's loopback, and the ports seen.
@@ -591,7 +600,7 @@ pub fn watch_ports(s: &Session, spec: PortSpec, exclude: Vec<u16>, seen: Option<
 /// it can't be set up, the session goes on without it.
 pub fn take_urls(s: &Session, headless: bool, closed: Option<String>) -> Result<(), String> {
     match s.call::<String>(&Call::Shim { session: s.id.clone(), headless, closed }) {
-        Err(e) if !s.conn.mux().is_closed() => {
+        Err(e) if !s.conn.mux().is_closed() && signalled().is_none() => {
             eprintln!("rembro: programs in {} can't open pages here: {e}", s.label);
             Ok(())
         }
@@ -667,20 +676,20 @@ pub fn announce_debug(s: &Session, family: Family, port: u16) -> Option<String> 
     Some(attach::page(&s.label, protocol, &url, &commands))
 }
 
-/// Asks the program to exit, and kills it if it has not within a few seconds.
+/// Asks the program to exit, and kills it if it has not within a few seconds. `term` signals
+/// the program, and must not wait for the target.
 pub fn wait_exit(s: &Session, mut exited: impl FnMut(&HostEvent) -> bool, term: impl Fn(i32)) {
     s.handler.outputs.hurry();
-    term(sys::SIGTERM);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match s.events.recv_timeout(left) {
-            Ok(e) if exited(&e) => return,
-            Ok(_) => {}
-            Err(_) => break,
+    for (signal, limit) in [(sys::SIGTERM, 5), (sys::SIGKILL, 1)] {
+        let deadline = Instant::now() + Duration::from_secs(limit);
+        term(signal);
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if s.events.recv_timeout(left).is_ok_and(|e| exited(&e)) {
+                return;
+            }
         }
     }
-    term(sys::SIGKILL);
+    s.silent.set(true);
 }
 
 pub fn exit_code(code: Option<i32>, signal: Option<i32>) -> i32 {

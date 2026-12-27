@@ -6,7 +6,7 @@ mod common;
 use std::fs;
 use std::io::{BufRead, BufReader, PipeReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -167,6 +167,50 @@ fn a_signal_after_the_program_has_ended() {
         took < Duration::from_millis(2500)
     });
     assert!(prompt);
+}
+
+/// Stops an agent, as a target that no longer answers, until this is dropped.
+struct Stopped(u32);
+
+impl Stopped {
+    fn new(pid: u32) -> Stopped {
+        unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+        Stopped(pid)
+    }
+}
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.0 as i32, libc::SIGCONT) };
+    }
+}
+
+#[test]
+fn a_signal_while_the_agent_does_not_answer() {
+    let sandbox = Sandbox::new();
+    let mut session = run(&sandbox, "echo ready; exec sleep 600");
+    session.stdout.wait_for("ready\n");
+    let _stopped = Stopped::new(agent(&sandbox));
+    let (status, took) = end(&mut session, "TERM");
+    assert_eq!(status, Some(128 + 15));
+    // The program gets its five seconds.
+    assert!(took > Duration::from_millis(4500), "{took:?}");
+}
+
+#[test]
+fn a_signal_during_a_call() {
+    let sandbox = Arc::new(Sandbox::new());
+    let (port, (tx, rx)) = (free_port(), mpsc::channel());
+    let here = sandbox.clone();
+    // rembro waits for the agent, which looks whether this is an HTTP server.
+    listen(port, move |_s| {
+        let _ = tx.send(Stopped::new(agent(&here)));
+        thread::sleep(PATIENCE);
+    });
+    let mut session = sandbox.rembro(&[&format!("--ports={port}"), "exec:env"]);
+    let _stopped = rx.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(end(&mut session, "INT").0, Some(128 + 2));
+    assert!(session.pages().is_empty());
 }
 
 #[test]

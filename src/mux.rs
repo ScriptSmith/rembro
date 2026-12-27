@@ -306,6 +306,11 @@ impl Mux {
         serde_json::from_value(value).map_err(|e| format!("unexpected reply from the agent: {e}"))
     }
 
+    /// Makes a call without waiting for its reply.
+    pub fn tell(&self, call: &impl Serialize) {
+        self.send(CALL, self.next_id(), &serde_json::to_vec(call).unwrap());
+    }
+
     /// Only the agent sends events.
     #[cfg(target_os = "linux")]
     pub fn event(&self, event: &impl Serialize) {

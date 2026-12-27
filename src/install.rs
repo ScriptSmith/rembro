@@ -7,7 +7,7 @@
 
 use crate::cli::Install;
 use crate::host::{self, HostEvent, Session};
-use crate::proto::{Call, Event};
+use crate::proto::Event;
 use crate::{output, sys};
 
 const SCRIPT: &str = r#"
@@ -75,7 +75,7 @@ pub fn run(i: &Install, s: &Session) -> Result<i32, String> {
                 return Ok(host::exit_code(code, signal));
             }
             Ok(HostEvent::Signal(sig)) => {
-                let _ = s.call::<serde_json::Value>(&Call::Kill { proc, signal: sys::SIGTERM });
+                s.kill(proc, sys::SIGTERM);
                 return Ok(128 + sig);
             }
             Ok(HostEvent::AgentClosed(_)) | Err(_) => return Err(format!("the connection to {} closed", s.label)),

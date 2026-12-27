@@ -7,11 +7,11 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::host::{self, Stopped};
+use crate::host;
 
 /// How long the compositor has to say what it offers.
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -25,13 +25,11 @@ pub struct Compositor {
 impl Compositor {
     /// Asks the compositor that WAYLAND_DISPLAY names what it offers. There may be none: a
     /// terminal multiplexer, for one, keeps the variable after the desktop session has ended.
-    pub fn from_env() -> Result<Compositor, Stopped> {
+    pub fn from_env() -> Result<Compositor, String> {
         let display = std::env::var_os("WAYLAND_DISPLAY").ok_or("WAYLAND_DISPLAY is not set")?;
         let socket = Path::new(&std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join(display);
-        let interfaces = interfaces(&socket).map_err(|e| match e {
-            Stopped::Failed(e) => format!("cannot use the Wayland display {}: {e}", socket.display()).into(),
-            signal => signal,
-        })?;
+        let interfaces =
+            interfaces(&socket).map_err(|e| format!("cannot use the Wayland display {}: {e}", socket.display()))?;
         Ok(Compositor { socket, interfaces })
     }
 
@@ -58,30 +56,19 @@ impl Compositor {
 
 /// The interfaces that the compositor on `socket` offers. Connecting has no time limit of its own,
 /// so another thread does it, which stays behind when the time is up.
-fn interfaces(socket: &Path) -> Result<Vec<String>, Stopped> {
-    let deadline = Instant::now() + PATIENCE;
-    let (tx, rx) = mpsc::channel();
+fn interfaces(socket: &Path) -> Result<Vec<String>, String> {
     let socket = socket.to_path_buf();
-    thread::spawn(move || tx.send(ask(&socket, deadline)));
-    let late = || format!("it did not answer within {} seconds", PATIENCE.as_secs());
-    loop {
-        if let Some(signal) = host::signalled() {
-            return Err(Stopped::Signal(signal));
-        }
-        match rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(Ok(interfaces)) => return Ok(interfaces),
-            Ok(Err(e)) => {
-                return Err(match e.kind() {
-                    io::ErrorKind::UnexpectedEof => "it closed the connection".into(),
-                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => late(),
-                    _ => e.to_string(),
-                }
-                .into());
+    host::until_signal(move || {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(ask(&socket, Instant::now() + PATIENCE)));
+        rx.recv_timeout(PATIENCE).unwrap_or(Err(io::ErrorKind::TimedOut.into())).map_err(|e| match e.kind() {
+            io::ErrorKind::UnexpectedEof => "it closed the connection".into(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => {
+                format!("it did not answer within {} seconds", PATIENCE.as_secs())
             }
-            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
-            Err(_) => return Err(late().into()),
-        }
-    }
+            _ => e.to_string(),
+        })
+    })
 }
 
 #[cfg(unix)]
