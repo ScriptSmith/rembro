@@ -714,8 +714,9 @@ fn build(p: &Plan) -> Result<Launch, String> {
                         "--disable-renderer-backgrounding".into(),
                         "--disable-background-timer-throttling".into(),
                     ]);
-                } else {
-                    // A debugging port sets navigator.webdriver.
+                } else if port == 0 || p.gui == Gui::Headless {
+                    // Port 0 sets navigator.webdriver, and so does --headless in old versions. A
+                    // window doesn't get this flag for nothing, as it brings a warning bar.
                     l.argv.push("--disable-blink-features=AutomationControlled".into());
                 }
             }
@@ -1098,11 +1099,13 @@ mod tests {
         assert_eq!(l.stealth.contains(&"leaves out --disable-component-update".to_string()), Os::HERE != Os::Linux);
         assert!(l.stealth.contains(&"sets TZ=America/New_York".to_string()));
 
-        // A debugging port sets navigator.webdriver, with a window or without.
-        let windowed = Plan { stealth: Some(&st), gui: Gui::Host, ..headless };
+        // With a window, only port 0 sets navigator.webdriver.
+        let windowed = Plan { stealth: Some(&st), gui: Gui::Host, debug_port: Some(0), ..headless };
         assert!(has(&launch(&windowed).unwrap(), "--disable-blink-features=AutomationControlled"));
-        let l = launch(&Plan { debug_port: None, ..windowed }).unwrap();
-        assert!(!l.argv.iter().any(|a| a.starts_with("--disable-blink-features")));
+        for debug_port in [None, Some(9222)] {
+            let l = launch(&Plan { debug_port, ..windowed }).unwrap();
+            assert!(!l.argv.iter().any(|a| a.starts_with("--disable-blink-features")));
+        }
 
         // In the target, with a window: no --disable-gpu, so a GPU there is used. The target
         // runs Linux, so a temporary profile keeps --disable-component-update on any system.

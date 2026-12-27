@@ -91,7 +91,11 @@ pub fn prepare(b: &Browse, s: &Session, browser: &Resolved) -> Result<Option<Ste
 pub fn check_webgl(s: &Session, family: Family, gui: Gui) {
     if gui == Gui::X11 && family == Family::Chromium {
         // The GPU's buffers can't reach this machine's X server through a forwarded connection.
-        return eprintln!("rembro: through X11, Chromium in {} can't use a GPU, so pages find WebGL missing", s.label);
+        return eprintln!(
+            "rembro: through X11, Chromium in {} can't use a GPU, so pages find WebGL missing, or rendered in \
+             software by older versions",
+            s.label
+        );
     }
     let has = |path: &str| s.call::<Option<u64>>(&Call::Stat { path: path.into() }).ok().flatten().is_some();
     if !has("/dev/dri") && !has("/dev/dxg") {
