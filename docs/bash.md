@@ -26,6 +26,7 @@ The browser gets the same proxy settings that rembro gives it: Chromium's flags 
 - It opens tabs only for the servers listening when it starts, and doesn't reconnect when the connection drops.
 - `ssh:` targets need an SSH server that allows TCP forwarding (`AllowTcpForwarding`). rembro runs its agent as an ordinary remote command, so it doesn't.
 - Any user on this machine can reach the target through its SOCKS port while it runs. rembro refuses other users' connections on Linux.
+- For `ssh:` targets, the SSH server looks up names under `.localhost`, such as `app.localhost`, and fails where the target's resolver doesn't know them. For other targets the script takes them as `localhost`. rembro never looks them up.
 - A page that can't connect shows an empty response, because the script answers the browser's SOCKS request before the target has connected.
 - It has none of `--remote`, `--debug`, `rembro run`, `rembro install`, sound forwarding, `--loopback-only`, `--target-proxy` or `--trust-target-ca`, and programs in the target can't open pages in its browser.
 - It takes one target, not a chain such as `ssh:bastion,ssh:box,docker:web`.

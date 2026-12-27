@@ -26,7 +26,7 @@ socks() {
   read -r _ _ _ atyp <<<"$(bytes 4)"
   case $atyp in
     1) host=$(bytes 4 | xargs printf %d.%d.%d.%d) ;;
-    3) host=$(dd bs=1 count=$(($(bytes 1))) 2>/dev/null) ;;
+    3) host=$(dd bs=1 count=$(($(bytes 1))) 2>/dev/null); [[ $host != *.localhost ]] || host=localhost ;;
     4) host=$(dd bs=1 count=16 2>/dev/null | od -An -tx1 | tr -d ' \n' | sed 's/..../&:/g; s/:$//') ;;
     *) exit ;;
   esac
