@@ -663,6 +663,8 @@ fn build(p: &Plan) -> Result<Launch, String> {
                     // The second name is the one that Chromium's headless shell knows.
                     l.argv.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
                     l.argv.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+                    // Cast, for which pages can make it search this machine's network for devices.
+                    l.argv.push("--disable-features=MediaRouter".into());
                 }
             }
             match p.gui {
@@ -1000,6 +1002,7 @@ mod tests {
         .unwrap();
         assert!(l.argv.contains(&"--proxy-bypass-list=*;<-loopback>".to_string()));
         assert!(l.argv.contains(&"--remote-debugging-port=0".to_string()));
+        assert!(!l.argv.iter().any(|a| a.starts_with("--disable-features")));
         assert!(l.argv.contains(&"--enable-features=CDPScreenshotNewSurface".to_string()));
         assert_eq!(l.argv.last().unwrap(), "http://localhost:5173");
         assert!(l.later.is_empty());
@@ -1108,6 +1111,7 @@ mod tests {
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
             "--webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-features=MediaRouter",
             "--mute-audio",
             "--disable-blink-features=AutomationControlled",
             "--enable-gpu",

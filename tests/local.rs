@@ -78,7 +78,7 @@ fn the_local_target_gives_browsers_no_proxy() {
         };
         let session = sandbox.rembro(&["-v", "-b", &browser, "local", "http://localhost:1"]);
         let args = session.launch(1).join("\n");
-        for flag in ["proxy", "--host-resolver-rules", "webrtc-ip-handling-policy"] {
+        for flag in ["proxy", "--host-resolver-rules", "webrtc-ip-handling-policy", "MediaRouter"] {
             assert!(!args.contains(flag), "{name}: {args}");
         }
         let env = session.launch_env(1);

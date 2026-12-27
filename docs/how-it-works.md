@@ -26,7 +26,7 @@ With the `local` target, the browser that rembro starts is already on the right 
 
 rembro also configures the browser so that traffic does not go around the proxy:
 
-- Chromium gets `--proxy-server` and a `--proxy-bypass-list` that sends loopback addresses through the proxy too. `--host-resolver-rules` stop its DNS prefetcher from resolving names locally, and WebRTC is limited to proxied connections.
+- Chromium gets `--proxy-server` and a `--proxy-bypass-list` that sends loopback addresses through the proxy too. `--host-resolver-rules` stop its DNS prefetcher from resolving names locally, and WebRTC is limited to proxied connections. When a page gives WebRTC a `.local` name, Chromium asks this machine's network for `~NOTFOUND` in its place. `--disable-features=MediaRouter` turns Cast off, since any page could otherwise make this machine search its own network for Cast devices. A `--disable-features` of your own after `--` replaces it.
 - Firefox gets prefs in `user.js`. It resolves names through the proxy, sends `localhost` through it, has DNS over HTTPS, DNS prefetching and HTTP/3 turned off, and keeps WebRTC to the proxy in every page and frame. WebRTC doesn't look up the `.local` names that a page gives it, which would ask this machine's network for them. When the target can't reach a server, neither pages nor Firefox's own requests, such as those for its remote settings, connect directly instead.
 - Epiphany follows GNOME's proxy settings, so rembro gives it a private GSettings keyfile in its profile that names the SOCKS server. GLib reads those settings only on GNOME, so rembro sets `XDG_CURRENT_DESKTOP=GNOME` for it on every desktop.
 - MiniBrowser gets `--proxy`.
