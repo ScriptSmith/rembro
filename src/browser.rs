@@ -768,6 +768,8 @@ fn build(p: &Plan) -> Result<Launch, String> {
             if let Net::Proxy { socks_port, loopback_only } = p.net {
                 prefs.push(("network.proxy.allow_hijacking_localhost", "true".into()));
                 prefs.push(("network.proxy.failover_direct", "false".into()));
+                // Firefox's own requests otherwise connect directly when the proxy can't.
+                prefs.push(("network.proxy.allow_bypass", "false".into()));
                 if loopback_only {
                     let pac_path = format!("{profile}/rembro.pac");
                     prefs.push(("network.proxy.type", "2".into()));
@@ -1162,6 +1164,8 @@ mod tests {
         let loopback = Plan { net: Net::Proxy { socks_port: 1080, loopback_only: true }, ..proxied };
         let local = Plan { net: Net::Local, ..proxied };
         let has = |p: &Plan, pref: &str| user_js(&launch(p).unwrap()).contains(&format!("user_pref({pref});\n"));
+        let bypass = "\"network.proxy.allow_bypass\", false";
+        assert!(has(&proxied, bypass) && has(&loopback, bypass) && !has(&local, bypass));
         // With --loopback-only, WebRTC goes from this machine, as pages' other traffic does.
         let webrtc = "\"media.peerconnection.ice.proxy_only\", true";
         assert!(has(&proxied, webrtc) && !has(&loopback, webrtc) && !has(&local, webrtc));
