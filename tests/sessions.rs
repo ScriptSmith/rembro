@@ -66,3 +66,17 @@ fn an_agent_behind_a_link_does_not_run() {
     assert!(!exists(&ran), "the planted agent ran");
     agent_in(next_dir(&sandbox));
 }
+
+#[test]
+fn the_agent_goes_in_the_next_directory_when_the_first_takes_no_files() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.script(
+        "target",
+        "#!/bin/bash\n\
+         set -o posix\n\
+         chmod() { command chmod \"$@\"; case $2 in */cache/rembro) command chmod 500 \"$2\";; esac; }\n\
+         eval \"$3\"\n",
+    );
+    let session = sandbox.rembro(&[&format!("exec:{target}"), "http://localhost:1"]);
+    session.launch(1);
+}

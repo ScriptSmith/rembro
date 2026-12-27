@@ -110,7 +110,7 @@ done
 echo "rembro-need $(uname -m)"
 t=
 for d do
-  if make "$d" && : >"$d/.agent-$h.$$" 2>/dev/null; then
+  if make "$d" && (: >"$d/.agent-$h.$$") 2>/dev/null; then
     t=$d/.agent-$h.$$; break
   fi
 done
