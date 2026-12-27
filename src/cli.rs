@@ -170,9 +170,10 @@ pub struct Browse {
     pub stealth: bool,
 
     /// Ports to look for HTTP servers on: ranges like 3000-3999, patterns like 41xx,
-    /// `all` or `none`
-    #[arg(long, env = "REMBRO_PORTS", default_value = "1-32767", value_name = "PORTS")]
-    pub ports: String,
+    /// `all` or `none`. The default is 1-32767 without the usual ports of databases and
+    /// other services that don't speak HTTP, such as 5432
+    #[arg(long, env = "REMBRO_PORTS", value_name = "PORTS")]
+    pub ports: Option<String>,
 
     /// Keep opening tabs for HTTP servers that start while the browser is open.
     /// This is the default when no URL is given

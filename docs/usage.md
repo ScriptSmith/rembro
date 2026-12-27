@@ -216,6 +216,33 @@ rembro adds `http://` to a URL that starts with `localhost:`, `127.` or `[`, sin
 
 `--ports` (or `REMBRO_PORTS`) says which ports to look at: single ports such as `8080`, ranges such as `3000-3999`, patterns such as `41xx`, a comma-separated list of those, `all` or `none`. The default is `1-32767`, because Linux hands out ports from 32768 up to programs that bind port 0, such as language servers and debug adapters. rembro leaves out the ports it listens on itself in the target, for `--debug` and X11.
 
+The default also leaves out the usual ports of databases and other services that don't speak HTTP, since many of them would log rembro's request as an error:
+
+| Ports | Service |
+|---|---|
+| 22 | SSH |
+| 25, 110, 143, 465, 587, 993, 995 | Mail |
+| 53 | DNS |
+| 389, 636 | LDAP |
+| 1433 | SQL Server |
+| 1521 | Oracle |
+| 1883, 8883 | MQTT |
+| 2181 | ZooKeeper |
+| 3306 | MySQL and MariaDB |
+| 4222 | NATS |
+| 5432, 5433, 6432 | PostgreSQL and PgBouncer |
+| 5671, 5672 | RabbitMQ |
+| 6379, 26379 | Redis |
+| 7687 | Neo4j |
+| 9042 | Cassandra |
+| 9092 | Kafka |
+| 9300 | Elasticsearch, between its nodes |
+| 11211 | memcached |
+| 26257 | CockroachDB |
+| 27017 to 27019 | MongoDB |
+
+If your HTTP server uses one of these, name it with `--ports`. rembro looks at every port that `--ports` names, so `--ports 5000-6000` and `--ports all` include 5432.
+
 While the browser is open, rembro checks the target's listening ports every two seconds and opens a tab for each new HTTP server. A port that refuses or closes the connection may belong to a server that is still starting, so rembro tries it a few more times over 20 seconds. A port that answers with something other than HTTP or TLS is asked once. Each port gets one tab at most, so a server that restarts doesn't get another, and with `--watch` and a URL, neither do the servers that were listening when rembro started. Watching is on by default when you give no URL. `--watch` turns it on when you do, and `--no-watch` turns it off.
 
 ### From programs in the target
@@ -344,7 +371,8 @@ rembro profiles [--prune DAYS]
                           use the target's timezone and language
     --ports PORTS         where to look for HTTP servers: ports such as 8080, ranges
                           such as 3000-3999, patterns such as 41xx, all or none
-                          (default 1-32767; also REMBRO_PORTS)
+                          (default 1-32767 without the usual ports of databases;
+                          also REMBRO_PORTS)
     --watch, --no-watch   whether to open servers that start later (default: watch
                           when no URL is given)
     --display auto|wayland|x11|none

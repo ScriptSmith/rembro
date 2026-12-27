@@ -202,7 +202,12 @@ impl Ports {
                 Some(_) => continue,
                 None if self.exclude.contains(&port) => continue,
                 None if self.spec.contains(port) => 0,
-                None => continue,
+                None => {
+                    if self.spec.leaves_out(port) {
+                        self.settle(port, "is usually a database's or some other service's, so rembro doesn't ask it");
+                    }
+                    continue;
+                }
             };
             self.states.insert(port, State::Asked(tries));
             let (conn, sender) = (self.conn.clone(), self.sender.clone());

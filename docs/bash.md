@@ -23,7 +23,7 @@ The browser gets the same proxy settings that rembro gives it: Chromium's flags 
 ## Compared with rembro
 
 - Each connection the browser opens starts a new exec in the target, which takes about 50 ms with Docker and half a second with sbx. rembro carries every connection over one exec.
-- It opens tabs only for the servers that are listening when it starts and answer plain HTTP within 3 seconds, and doesn't reconnect when the connection drops.
+- It opens tabs only for the servers that are listening when it starts and answer plain HTTP within 3 seconds, and doesn't reconnect when the connection drops. It sends its request to every port below 32768, including those of databases, which rembro leaves out.
 - `ssh:` targets need an SSH server that allows TCP forwarding (`AllowTcpForwarding`). rembro runs its agent as an ordinary remote command, so it doesn't.
 - Any user on this machine can reach the target through its SOCKS port while it runs. rembro refuses other users' connections on Linux.
 - For `ssh:` targets, the SSH server looks up names under `.localhost`, such as `app.localhost`, and fails where the target's resolver doesn't know them. For other targets the script takes them as `localhost`. rembro never looks them up.

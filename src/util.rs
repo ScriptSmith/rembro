@@ -326,18 +326,57 @@ pub fn is_loopback_or_any(ip: &IpAddr) -> bool {
     }
 }
 
+/// The usual ports of services that don't speak HTTP, most of which log a request as an error.
+/// Ports that development servers often use too, such as 9000, are not here, and neither are
+/// those of databases that do speak HTTP, such as Elasticsearch's 9200.
+#[rustfmt::skip]
+const SERVICE_PORTS: &[u16] = &[
+    22, // SSH
+    25, 110, 143, 465, 587, 993, 995, // mail
+    53, // DNS
+    389, 636, // LDAP
+    1433, // SQL Server
+    1521, // Oracle
+    1883, 8883, // MQTT
+    2181, // ZooKeeper
+    3306, // MySQL and MariaDB
+    4222, // NATS
+    5432, 5433, 6432, // PostgreSQL, a second one, and PgBouncer
+    5671, 5672, // RabbitMQ
+    6379, 26379, // Redis and its Sentinel
+    7687, // Neo4j
+    9042, // Cassandra
+    9092, // Kafka
+    9300, // Elasticsearch, between its nodes
+    11211, // memcached
+    26257, // CockroachDB
+    27017, 27018, 27019, // MongoDB
+];
+
 /// A set of port ranges, written like `3000-3999,41xx,8080`, `all` or `none`.
 #[derive(Clone, Debug)]
-pub struct PortSpec(Vec<(u16, u16)>);
+pub struct PortSpec {
+    ranges: Vec<(u16, u16)>,
+    except: &'static [u16],
+}
 
 impl PortSpec {
-    pub fn parse(s: &str) -> Result<PortSpec, String> {
+    /// The ports that `--ports` names, whatever usually has them. Without it, those that Linux
+    /// doesn't hand out by itself, except the usual ones of other services.
+    pub fn new(named: Option<&str>) -> Result<PortSpec, String> {
+        match named {
+            Some(s) => PortSpec::parse(s),
+            None => Ok(PortSpec { ranges: vec![(1, 32767)], except: SERVICE_PORTS }),
+        }
+    }
+
+    fn parse(s: &str) -> Result<PortSpec, String> {
         let s = s.trim();
         if s == "none" || s.is_empty() {
-            return Ok(PortSpec(Vec::new()));
+            return Ok(PortSpec { ranges: Vec::new(), except: &[] });
         }
         if s == "all" {
-            return Ok(PortSpec(vec![(1, 65535)]));
+            return Ok(PortSpec { ranges: vec![(1, 65535)], except: &[] });
         }
         let mut ranges = Vec::new();
         for part in s.split(',').map(str::trim) {
@@ -360,15 +399,24 @@ impl PortSpec {
             }
             ranges.push(range);
         }
-        Ok(PortSpec(ranges))
+        Ok(PortSpec { ranges, except: &[] })
     }
 
     pub fn contains(&self, port: u16) -> bool {
-        self.0.iter().any(|&(lo, hi)| (lo..=hi).contains(&port))
+        self.in_ranges(port) && !self.except.contains(&port)
+    }
+
+    /// Whether the port is left out only because it usually belongs to another service.
+    pub fn leaves_out(&self, port: u16) -> bool {
+        self.in_ranges(port) && self.except.contains(&port)
+    }
+
+    fn in_ranges(&self, port: u16) -> bool {
+        self.ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&port))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.ranges.is_empty()
     }
 }
 
@@ -602,6 +650,23 @@ mod tests {
         assert!(PortSpec::parse("none").unwrap().is_empty());
         assert!(PortSpec::parse("0").is_err());
         assert!(PortSpec::parse("9-1").is_err());
+    }
+
+    #[test]
+    fn service_ports() {
+        let default = PortSpec::new(None).unwrap();
+        for port in [22, 3306, 5432, 6379, 27017] {
+            assert!(!default.contains(port) && default.leaves_out(port), "{port}");
+        }
+        for port in [80, 443, 3000, 4200, 5000, 5173, 8000, 8080, 8443, 9000, 9200, 15672, 32767] {
+            assert!(default.contains(port) && !default.leaves_out(port), "{port}");
+        }
+        assert!(!default.contains(32768) && !default.leaves_out(32768));
+        // Whoever names them wants them, in a range too.
+        for named in ["5432", "5000-6000", "54xx", "1-32767", "all"] {
+            let named = PortSpec::new(Some(named)).unwrap();
+            assert!(named.contains(5432) && !named.leaves_out(5432), "{named:?}");
+        }
     }
 
     #[test]

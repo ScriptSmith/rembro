@@ -520,7 +520,7 @@ pub fn run(mut cli: Cli) -> Result<i32, String> {
         None => {
             let b = &mut cli.browse;
             let target = b.take_target()?;
-            let ports = PortSpec::parse(&b.ports)?;
+            let ports = PortSpec::new(b.ports.as_deref())?;
             b.debug_port()?;
             let s = connect(&target, &cli.common)?;
             let result = ended(if b.remote { remote::run(b, &s, &ports) } else { local::run(b, &s, &ports) });
