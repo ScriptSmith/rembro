@@ -114,7 +114,22 @@ When the browser runs here, rembro refuses two uses of `--profile PATH` or `--pr
 - The profile is open in a browser that rembro did not start, or in a rembro session for another target. The browser would hand the pages to that window, which uses a different network. With `--force-profile`, the pages open there anyway.
 - The profile is a Firefox profile that rembro did not create, given as a path. rembro configures Firefox through prefs in `user.js`, which Firefox copies into `prefs.js`, so Firefox started on its own afterwards would use a proxy that no longer exists. With `--force-profile`, rembro saves the profile's `user.js` and the prefs it changes, and puts them back when the browser exits. If rembro is killed first, the next rembro launch with that profile puts them back. `--profile system` asks for this already, so it needs no `--force-profile`.
 
-Chromium is configured with command-line flags only, so rembro can use a regular Chromium profile that is closed without changing it. `--trust-target-ca` on a profile rembro did not create removes the target's CAs again when the browser exits. rembro marks the profiles it creates with a `rembro-profile` file, locks a `rembro-session.lock` file in them while a session uses them, and keeps its prefs in `user.js` between two marker comments. For other profiles, the lock file and the file that names the session are in `rembro/locks` in rembro's data directory.
+rembro configures Chromium with command-line flags only when it didn't create the profile, so it can use a regular Chromium profile that is closed without changing it. `--trust-target-ca` on a profile rembro did not create removes the target's CAs again when the browser exits. rembro marks the profiles it creates with a `rembro-profile` file, names the target that their windows show in `rembro-label`, locks a `rembro-session.lock` file in them while a session uses them, and keeps its prefs in `user.js` between two marker comments. For other profiles, the lock file and the file that names the session are in `rembro/locks` in rembro's data directory.
+
+### Telling windows apart
+
+`http://localhost:3000` looks the same on every target, so when the browser runs here, a new profile's windows name their target and get a color picked from its name. Chromium shows the name in the bookmarks bar, split over a few folders when it is long, and Firefox shows it at the end of the toolbar, in two lines when it is long. A Firefox window narrower than about 660 pixels has only the color. There are six colors, so two targets can have the same one.
+
+Pages can't read the name or the color. The bookmarks bar makes pages in Chromium 34 pixels shorter.
+
+rembro does this once, before a new profile's first session, and leaves the profile alone after that. In one that you keep with `--profile NAME`, this is how to change it:
+
+- In Chromium, pick another theme, or delete the folders, which are ordinary bookmarks. A Chrome that you sign in to syncs them like your others.
+- In Firefox, pick a theme with colors of its own, or delete `chrome/userChrome.css` in the profile's directory to remove both the name and the color.
+
+A copy made with `--fork` looks like the profile it was copied from. rembro tells you when that names another target, and when it names none, as with `--fork system`.
+
+These windows stay plain: those for `local`, those of a kept profile whose first session was `--headless`, those of profiles that you give as a path or that belong to the browser itself, and those of browsers other than Chromium, Firefox and their forks. With `--remote` over Wayland, the window's title starts with the target instead.
 
 ### The browser's own profiles
 

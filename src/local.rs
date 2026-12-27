@@ -14,7 +14,7 @@ use crate::host::{self, DEBUG_ID, Endpoint, HostEvent, Limiter, Session};
 use crate::proto::{Call, Event};
 use crate::target::Target;
 use crate::util::{self, PortSpec};
-use crate::{profile, socks, stealth, sys};
+use crate::{label, profile, socks, stealth, sys};
 
 /// Removes a directory when dropped.
 pub struct TempDir(pub PathBuf);
@@ -318,6 +318,28 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
              anyway; rembro puts the profile's own settings back when the browser exits",
             profile.display()
         ));
+    }
+    let forked = matches!(b.profile_arg(), ProfileArg::Fork(_));
+    if !b.headless {
+        match label::read(&profile) {
+            Some(other) if !label::names(&other, &s.target) => {
+                eprintln!("rembro: this profile was made for {other}, and its windows still say so");
+            }
+            None if forked
+                && matches!(browser.family, Family::Chromium | Family::Firefox)
+                && s.target != Target::Local =>
+            {
+                eprintln!("rembro: windows with this copy of a profile don't show that they are for {}", s.label);
+            }
+            _ => {}
+        }
+    }
+    // A profile at a path that the user chose may be used with another target later.
+    let at_path =
+        matches!(b.profile_arg(), ProfileArg::Kept(p) if util::is_path(&p) && !profile::is_run_profile(&profile));
+    if owned && !busy && !b.headless && !at_path && s.target != Target::Local {
+        label::apply(&profile, browser.family, &s.target, &s.label)
+            .map_err(|e| format!("cannot write {}: {e}", profile.display()))?;
     }
 
     if debug.is_some() {

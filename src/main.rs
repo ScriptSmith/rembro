@@ -8,6 +8,7 @@ mod cli;
 mod fetch;
 mod host;
 mod install;
+mod label;
 mod local;
 mod mux;
 mod profile;
