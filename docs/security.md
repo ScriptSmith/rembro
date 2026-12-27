@@ -4,7 +4,7 @@ This page describes what a target can see and do while rembro is connected to it
 
 ## What the target can see
 
-When the browser runs here, the agent in the target resolves every host name and makes every connection for it. Whoever controls the target can see which hosts and ports the browser contacts, and the contents of plain HTTP. HTTPS stays encrypted between the browser and the site unless you use `--trust-target-ca`. The browser's profile, with its cookies and history, stays on this machine.
+When the browser runs here for any target but `local`, the agent in the target resolves every host name and makes every connection for it. Whoever controls the target can see which hosts and ports the browser contacts, and the contents of plain HTTP. HTTPS stays encrypted between the browser and the site unless you use `--trust-target-ca`. The browser's profile, with its cookies and history, stays on this machine.
 
 With `--remote`, the browser and its profile live in the target, so the target has its cookies, history and everything it shows.
 
@@ -79,7 +79,7 @@ Trusting a target's CA lets the target read that profile's HTTPS traffic, so use
 
 ## The SOCKS server
 
-When the browser runs here, rembro's SOCKS server listens on a random port on 127.0.0.1. On Linux it looks up each connection's owner in `/proc/net/tcp` and `/proc/net/tcp6`, and refuses connections from other users on this machine, which could otherwise use it to reach into the target. macOS and Windows don't show rembro who owns a TCP connection, so there it accepts every connection to that port, and while it runs, other users of the machine who find the port can reach the target through it.
+When the browser runs here for any target but `local`, rembro's SOCKS server listens on a random port on 127.0.0.1. On Linux it looks up each connection's owner in `/proc/net/tcp` and `/proc/net/tcp6`, and refuses connections from other users on this machine, which could otherwise use it to reach into the target. macOS and Windows don't show rembro who owns a TCP connection, so there it accepts every connection to that port, and while it runs, other users of the machine who find the port can reach the target through it.
 
 ## Pages opened from the target
 

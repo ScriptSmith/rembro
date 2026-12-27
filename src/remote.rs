@@ -494,7 +494,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             browser: &browser,
             profile: &profile,
             profile_directory: directory.as_deref(),
-            net: Net::Native,
+            net: Net::Remote,
             gui: gui_kind,
             debug_port: if first { debug_port } else { None },
             urls,

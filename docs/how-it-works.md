@@ -22,7 +22,7 @@ A rembro linked against glibc copies that same binary into the target, so it fai
 
 ## Networking when the browser runs here
 
-rembro starts a SOCKS5 server on a random port on 127.0.0.1 and points the browser at it. The browser passes host names to it unresolved, and the agent in the target resolves each name and makes the connection, so names resolve with the target's DNS. The agent takes `localhost` and every name under `.localhost`, such as `app.localhost`, as the target's 127.0.0.1 and then its `::1` without looking them up, as browsers do by themselves.
+With the `local` target, the browser that rembro starts is already on the right network and [uses it as it is](#the-local-target). For every other target, rembro starts a SOCKS5 server on a random port on 127.0.0.1 and points the browser at it. The browser passes host names to it unresolved, and the agent in the target resolves each name and makes the connection, so names resolve with the target's DNS. The agent takes `localhost` and every name under `.localhost`, such as `app.localhost`, as the target's 127.0.0.1 and then its `::1` without looking them up, as browsers do by themselves.
 
 rembro also configures the browser so that traffic does not go around the proxy:
 
@@ -34,6 +34,12 @@ rembro also configures the browser so that traffic does not go around the proxy:
 SOCKS carries only TCP, so QUIC and WebRTC media cannot reach the target. Use `--remote` for those.
 
 `--loopback-only` sends only `localhost`, names under `.localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, `127.*` and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this.
+
+### The local target
+
+With the `local` target, rembro starts no SOCKS server and gives the browser none of the settings above. The browser looks up names and connects as any other browser on this machine does, so HTTP/3 and WebRTC work, and it follows this machine's own proxy settings. `--loopback-only` and `--target-proxy` have nothing to change there, so rembro says that it ignores them. A Firefox profile that an earlier rembro kept for `local` has the proxy prefs in it, and rembro takes them out when it starts that profile again.
+
+The agent still runs, on this machine. It finds the servers to open, listens for `--debug` clients, and takes the pages that other programs open with `rembro-open`.
 
 ### The target's HTTP proxy
 
@@ -65,7 +71,7 @@ rembro follows the PulseAudio protocol in both directions, and refuses the comma
 
 rembro exits when the browser or program does, with its exit status. For a program in the target it first prints the rest of the output, and, like `ssh`, waits for background processes that still hold the program's stdout or stderr open. On Ctrl-C, SIGTERM or SIGHUP it asks the program to close, kills it after five seconds, and exits with 128 plus the signal number. If the agent doesn't answer, rembro exits within two seconds of that all the same. It prints what the program writes in that time, but throws the output away once a write has waited a second for a reader. On Windows, Ctrl-C, Ctrl-Break and closing the console window do the same, and rembro closes a browser on this machine with `taskkill`, adding `/F` after five seconds. On Linux and macOS, when a browser here exits, rembro waits up to three seconds for the rest of its processes, and kills those still running, before it deletes a temporary profile.
 
-When the browser runs here and the connection to the target drops, the browser stays open and rembro reconnects, retrying after one second and then with a delay that doubles up to 15 seconds. Pages that load in the meantime fail. When the target hasn't noticed that the connection dropped, the old agent still runs and holds the `--debug` port, so the new agent first asks it to exit, through the socket that `rembro-open` uses. Where that isn't possible, a `--debug` endpoint without a port of its own moves to a free one and rembro says so, and with `--debug=PORT` rembro asks for the port again for two minutes. With `--remote` and `rembro run`, the program lives in the target and ends with the connection.
+When the browser runs here and the connection to the target drops, the browser stays open and rembro reconnects, retrying after one second and then with a delay that doubles up to 15 seconds. Pages that load in the meantime fail, except with the `local` target, whose pages don't go through the agent. When the target hasn't noticed that the connection dropped, the old agent still runs and holds the `--debug` port, so the new agent first asks it to exit, through the socket that `rembro-open` uses. Where that isn't possible, a `--debug` endpoint without a port of its own moves to a free one and rembro says so, and with `--debug=PORT` rembro asks for the port again for two minutes. With `--remote` and `rembro run`, the program lives in the target and ends with the connection.
 
 The agent in the target stops when its stdin closes, when it gets SIGINT, SIGTERM or SIGHUP, or after 60 seconds without hearing from rembro, since some transports (older `kubectl`) don't pass on the end of input. It then sends SIGTERM to everything it started, sends SIGKILL to what is left three seconds later, and deletes its temporary directory, any temporary profile and its URL socket. Programs it starts are also killed if the agent itself dies. With the `local` target, the agent runs in a process group of its own, so that Ctrl-C reaches only rembro. rembro gives up on an agent it hasn't heard from in 60 seconds in the same way.
 

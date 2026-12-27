@@ -468,8 +468,11 @@ pub fn resolve_local(browser: &str, family: Option<Family>) -> Result<Resolved, 
 pub enum Net {
     /// The browser runs here and reaches the target through rembro's SOCKS server.
     Proxy { socks_port: u16, loopback_only: bool },
-    /// The browser runs in the target and uses its network as it is.
-    Native,
+    /// The target is this machine: the browser runs here and uses this machine's network as it
+    /// is, with the proxy settings that other browsers here follow.
+    Local,
+    /// The browser runs in the target, for --remote, and uses the target's network as it is.
+    Remote,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -507,8 +510,8 @@ impl Plan<'_> {
     /// The system the browser runs on: this machine's, or Linux in a target.
     fn os(&self) -> Os {
         match self.net {
-            Net::Proxy { .. } => Os::HERE,
-            Net::Native => Os::Linux,
+            Net::Proxy { .. } | Net::Local => Os::HERE,
+            Net::Remote => Os::Linux,
         }
     }
 }
@@ -850,8 +853,8 @@ fn build(p: &Plan) -> Result<Launch, String> {
                 return Err(unsupported_debug());
             }
             if matches!(p.net, Net::Proxy { .. }) {
-                return Err("Playwright's WebKit cannot be given a proxy on the command line; use --remote, or \
-                            -b epiphany or -b minibrowser"
+                return Err("Playwright's WebKit cannot be given a proxy on the command line, so here it works only \
+                            with the local target; use --remote, or -b epiphany or -b minibrowser"
                     .into());
             }
             l.argv.push(format!("--user-data-dir={profile}"));
@@ -993,7 +996,7 @@ mod tests {
             browser: &b,
             profile: "/p",
             profile_directory: None,
-            net: Net::Native,
+            net: Net::Remote,
             gui: Gui::Headless,
             debug_port: Some(9222),
             urls: &urls,
@@ -1015,7 +1018,7 @@ mod tests {
             browser: &b,
             profile: "/home/u/.config/chromium",
             profile_directory: Some("Profile 1"),
-            net: Net::Native,
+            net: Net::Remote,
             gui: Gui::Host,
             debug_port: None,
             urls: &[],
@@ -1128,7 +1131,7 @@ mod tests {
 
         // In the target, with a window: no --disable-gpu, so a GPU there is used. The target
         // runs Linux, so a temporary profile keeps --disable-component-update on any system.
-        let remote = Plan { net: Net::Native, gui: Gui::X11, ..plan(&b, &[]) };
+        let remote = Plan { net: Net::Remote, gui: Gui::X11, ..plan(&b, &[]) };
         assert!(has(&launch(&remote).unwrap(), "--disable-gpu"));
         let l = launch(&Plan { stealth: Some(&Stealth::default()), ..remote }).unwrap();
         assert!(!has(&l, "--disable-gpu") && has(&l, "--password-store=basic"));

@@ -113,12 +113,13 @@ pub struct Browse {
     pub remote: bool,
 
     /// Send only localhost, *.localhost, 127.0.0.0/8 and ::1 through the target; connect to
-    /// everything else from here
+    /// everything else from here. Does nothing with the local target
     #[arg(long, conflicts_with = "remote")]
     pub loopback_only: bool,
 
     /// Make the target's connections through the HTTP proxy its environment names
-    /// (https_proxy, http_proxy, no_proxy), as programs there do
+    /// (https_proxy, http_proxy, no_proxy), as programs there do. Does nothing with the
+    /// local target, where the browser follows this machine's own proxy settings
     #[arg(long, conflicts_with = "remote")]
     pub target_proxy: bool,
 

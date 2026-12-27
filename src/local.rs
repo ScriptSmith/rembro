@@ -1,4 +1,5 @@
-//! The browser runs on this machine and reaches the target through a SOCKS proxy.
+//! The browser runs on this machine. It reaches the target through a SOCKS proxy, except when
+//! the target is this machine too.
 
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -286,11 +287,30 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             s.label
         );
     }
-    if b.target_proxy && s.info.proxy.is_none() {
-        eprintln!("rembro: {} sets no HTTP proxy, so --target-proxy changes nothing", s.label);
-    }
-    let socks_port =
-        socks::serve(s.conn.clone(), s.verbose).map_err(|e| format!("cannot start the SOCKS server: {e}"))?;
+    let net = match s.target {
+        Target::Local => {
+            let ignored: Vec<&str> = [(b.loopback_only, "--loopback-only"), (b.target_proxy, "--target-proxy")]
+                .into_iter()
+                .filter_map(|(given, option)| given.then_some(option))
+                .collect();
+            if !ignored.is_empty() {
+                eprintln!(
+                    "rembro: with the local target, the browser uses this machine's network and proxy settings as \
+                     they are, so rembro ignores {}",
+                    ignored.join(" and ")
+                );
+            }
+            Net::Local
+        }
+        _ => {
+            if b.target_proxy && s.info.proxy.is_none() {
+                eprintln!("rembro: {} sets no HTTP proxy, so --target-proxy changes nothing", s.label);
+            }
+            let socks_port =
+                socks::serve(s.conn.clone(), s.verbose).map_err(|e| format!("cannot start the SOCKS server: {e}"))?;
+            Net::Proxy { socks_port, loopback_only: b.loopback_only }
+        }
+    };
     let (claimed, discard) = profile_dir(b, s, &browser)?;
     let profile = claimed.path;
     let busy = claimed.busy;
@@ -313,12 +333,21 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             profile.display()
         ));
     }
+    let owned = profile::created_by_rembro(&profile);
+    let session = busy.then(|| profile::session_target(&profile)).flatten();
     // A running browser that is not a rembro session for this target would load the pages
     // from some other network.
     if busy {
-        let why = match profile::session_target(&profile) {
-            Some(t) if t == s.label => None,
+        let why = match &session {
+            Some(t) if Target::parse(t).is_ok_and(|t| t == s.target) => None,
             Some(t) => Some(format!("is open in a rembro session for {t}, so the pages would load from {t}'s network")),
+            // One of the user's own profiles, in a browser that uses the network of this target.
+            None if s.target == Target::Local && !owned => None,
+            None if s.target == Target::Local => Some(
+                "is open in a browser that no running rembro session started, such as one that a killed session left \
+                 behind, so the pages might not load from this machine's network"
+                    .into(),
+            ),
             None => Some(format!(
                 "is open in a browser that rembro did not start, so the pages would load from this machine's network \
                  instead of {}'s",
@@ -335,17 +364,22 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             eprintln!("rembro: {} {why}; opening them there because of --force-profile", profile.display());
         }
     }
-    let owned = profile::created_by_rembro(&profile);
     if !busy && let Err(e) = profile::restore(&profile) {
         eprintln!("rembro: could not put back the settings an earlier session changed: {e}");
     }
     // Asking for the browser's own profile is asking for rembro to change it and put it back.
     let own = matches!(b.profile_arg(), ProfileArg::Kept(p) if profile::system_name(&p).is_some());
     if browser.family == Family::Firefox && !owned && !busy && !b.force_profile && !own {
+        let why = if s.target == Target::Local {
+            "rembro changes some of its settings, such as the check for the default browser, and they would stay \
+             changed if rembro were killed"
+        } else {
+            "rembro's proxy settings would stay in it, and Firefox started on its own would then use a proxy that no \
+             longer exists"
+        };
         return Err(format!(
-            "{} is a Firefox profile that rembro did not create. rembro's proxy settings would stay in it, and \
-             Firefox started on its own would then use a proxy that no longer exists. Pass --force-profile to use it \
-             anyway; rembro puts the profile's own settings back when the browser exits",
+            "{} is a Firefox profile that rembro did not create. {why}. Pass --force-profile to use it anyway; \
+             rembro puts the profile's own settings back when the browser exits",
             profile.display()
         ));
     }
@@ -408,7 +442,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             browser: &browser,
             profile: &profile_str,
             profile_directory: directory.as_deref(),
-            net: Net::Proxy { socks_port, loopback_only: b.loopback_only },
+            net,
             gui: if b.headless { Gui::Headless } else { Gui::Host },
             debug_port: if first { host_debug } else { None },
             urls,
@@ -456,7 +490,11 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         let _ = fs::remove_file(profile.join("DevToolsActivePort"));
     }
     if busy && !b.force_profile {
-        eprintln!("rembro: this profile is open in another rembro window for {}, so the pages open there", s.label);
+        let window = match &session {
+            Some(_) => format!("another rembro window for {}", s.label),
+            None => "a browser that rembro did not start".into(),
+        };
+        eprintln!("rembro: this profile is open in {window}, so the pages open there");
     }
     // A Chromium with a debugging endpoint takes the pages through it, which is the only way
     // headless Chromium takes them. Other browsers get them from a second launch, below.
@@ -473,7 +511,11 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         return Ok(0);
     }
     if s.verbose {
-        eprintln!("rembro: SOCKS server on 127.0.0.1:{socks_port}; profile {}", profile.display());
+        let through = match net {
+            Net::Proxy { socks_port, .. } => format!("SOCKS server on 127.0.0.1:{socks_port}"),
+            Net::Local | Net::Remote => "the browser uses this machine's network as it is".into(),
+        };
+        eprintln!("rembro: {through}; profile {}", profile.display());
     }
 
     let spawn = |argv: &[String], env: &[(String, String)], unset: &[String], quiet: bool| {

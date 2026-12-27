@@ -19,6 +19,8 @@ This page covers targets, Kubernetes, containers and VMs, choosing a browser, pr
 
 `localhost` is another name for `local`, and `kube:` and `kubectl:` are other names for `k8s:`. A `//` after the colon is ignored, so `ssh://me@box:2222` also works.
 
+With `local`, the browser uses this machine's network as it is, without rembro's proxy ([How it works](how-it-works.md#the-local-target)).
+
 With no target, rembro uses `local`. `rembro` then opens this machine's dev servers, and `rembro --debug` gives programs on this machine a browser to drive. When the first argument is not a target but starts with `http://`, `https://`, `localhost:`, `127.` or `[`, it is the first URL and the target is `local`, as in `rembro localhost:5173`. Any other first argument has to be a target, and a mistyped one such as `sbx-myapp` is an error rather than a URL. `rembro run` and `rembro install` always need a target. On macOS and Windows, where `local` can't run, leaving out the target is an error.
 
 `exec:` splits COMMAND into words the way a shell would, without expansions, and appends its own arguments to them as separate words. That suits the `exec` subcommands of container tools. It does not quote the arguments for a remote shell, so rembro refuses an `exec:` command that runs `ssh`. Use `ssh:`, or a chain such as `ssh:box,docker:web`, and put ssh options in your ssh config. rembro can't use a host for which that config sets `SessionType none` or `StdinNull yes`, except to jump through it.
@@ -122,9 +124,9 @@ For a command or path, rembro guesses the family from the file name: names conta
 | Firefox and its forks | `user.js` prefs in the profile | yes, with a PAC file | yes | WebDriver BiDi | yes |
 | Epiphany (GNOME Web) | private GSettings file | yes, with a PAC file | yes | no | no |
 | WebKitGTK MiniBrowser | `--proxy` | no | yes | no | no |
-| Playwright WebKit | no | no | yes | no | no |
+| Playwright WebKit | only with `local` | no | yes | no | no |
 
-Playwright WebKit takes no proxy on its command line, so it only works with `--remote`. On this machine, use Epiphany or MiniBrowser for WebKit.
+The "On this machine" column says how rembro points the browser at its proxy, which the browser doesn't need with the `local` target. Playwright WebKit takes no proxy on its command line, so it works only with `local` or `--remote`. For other targets, use Epiphany or MiniBrowser for WebKit on this machine.
 
 Arguments after `--` go to the browser: `rembro sbx:myapp -- --incognito`.
 
@@ -147,8 +149,8 @@ When a profile you chose with `--profile` is already open in another rembro wind
 
 When the browser runs here, rembro refuses two uses of `--profile PATH` or `--profile system` that would go wrong, unless you add `--force-profile`:
 
-- The profile is open in a browser that rembro did not start, or in a rembro session for another target. The browser would hand the pages to that window, which uses a different network. With `--force-profile`, the pages open there anyway.
-- The profile is a Firefox profile that rembro did not create, given as a path. rembro configures Firefox through prefs in `user.js`, which Firefox copies into `prefs.js`, so Firefox started on its own afterwards would use a proxy that no longer exists. With `--force-profile`, rembro saves the profile's `user.js` and the prefs it changes, and puts them back when the browser exits. If rembro is killed first, the next rembro launch with that profile puts them back. `--profile system` asks for this already, so it needs no `--force-profile`.
+- The profile is open in a browser that rembro did not start, or in a rembro session for another target. The browser would hand the pages to that window, which uses a different network. With `--force-profile`, the pages open there anyway. With the `local` target, a browser that you started yourself on a profile of your own uses the same network, so rembro lets the pages open there without `--force-profile`.
+- The profile is a Firefox profile that rembro did not create, given as a path. rembro configures Firefox through prefs in `user.js`, which Firefox copies into `prefs.js`, so Firefox started on its own afterwards would use a proxy that no longer exists. With the `local` target there is no proxy, but the prefs that turn off the default browser check and first-run pages would stay. With `--force-profile`, rembro saves the profile's `user.js` and the prefs it changes, and puts them back when the browser exits. If rembro is killed first, the next rembro launch with that profile puts them back. `--profile system` asks for this already, so it needs no `--force-profile`.
 
 rembro configures Chromium with command-line flags only when it didn't create the profile, so it can use a regular Chromium profile that is closed without changing it. `--trust-target-ca` on a profile rembro did not create removes the target's CAs again when the browser exits. rembro marks the profiles it creates with a `rembro-profile` file, names the target that their windows show in `rembro-label`, locks a `rembro-session.lock` file in them while a session uses them, and keeps its prefs in `user.js` between two marker comments. For other profiles, the lock file and the file that names the session are in `rembro/locks` in rembro's data directory.
 
@@ -352,12 +354,12 @@ rembro profiles [--prune DAYS]
 -V, --version
 ```
 
-`--loopback-only`, `--target-proxy` and `--trust-target-ca` apply when the browser runs here, so they can't be combined with `--remote`. [How it works](how-it-works.md) describes `--loopback-only`, `--target-proxy`, `--display` and `--agent` in more detail, and [Security](security.md) covers `--trust-target-ca`, `--x11-trusted` and `--microphone`.
+`--loopback-only`, `--target-proxy` and `--trust-target-ca` apply when the browser runs here, so they can't be combined with `--remote`. The first two do nothing with the `local` target, whose browser has no proxy. [How it works](how-it-works.md) describes `--loopback-only`, `--target-proxy`, `--display` and `--agent` in more detail, and [Security](security.md) covers `--trust-target-ca`, `--x11-trusted` and `--microphone`.
 
 ## Limitations
 
-- Epiphany reads its proxy settings from GSettings, so when it runs here rembro gives it a private `XDG_CONFIG_HOME` inside its profile, and it doesn't see your GNOME settings.
+- Epiphany reads its proxy settings from GSettings, so when it runs here for any target but `local`, rembro gives it a private `XDG_CONFIG_HOME` inside its profile, and it doesn't see your GNOME settings. With `local` it sees them, and as Epiphany keeps its preferences there whatever profile it uses, those you change in its window change for your own Epiphany too.
 - Opening more pages in a Firefox that runs in the target can fail: on Wayland, Firefox hands pages to its running instance over D-Bus, and containers rarely have a session bus.
-- UDP is not carried, so QUIC and WebRTC media don't go through the target when the browser runs here. Use `--remote` for those.
+- UDP is not carried, so QUIC and WebRTC media don't go through the target when the browser runs here. Use `--remote` for those. The `local` target has both, since its browser uses this machine's network.
 - The `local` target works only on Linux, because the agent is a Linux program.
 - On Windows, `--trust-target-ca` works with Chromium browsers only, and Firefox on macOS needs `certutil` from Homebrew's `nss` package for it ([Security](security.md#trusting-the-targets-ca-certificates)).

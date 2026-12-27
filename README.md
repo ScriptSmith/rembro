@@ -71,7 +71,7 @@ Too big or complicated for your liking? Get most of the functionality with a 100
 
 ## Where the browser runs
 
-- On this machine, by default. rembro points the browser at a SOCKS5 proxy on this machine's loopback, and the target makes every connection for it, DNS lookups included. You keep your own browser, fonts, GPU and window manager, with a profile of its own for each session.
+- On this machine, by default. rembro points the browser at a SOCKS5 proxy on this machine's loopback, and the target makes every connection for it, DNS lookups included. The `local` target needs no proxy, so there the browser uses this machine's network as it is. You keep your own browser, fonts, GPU and window manager, with a profile of its own for each session.
 - In the target, with `--remote`. Its window comes to this desktop through [waypipe](https://gitlab.freedesktop.org/mstoeckl/waypipe) on Wayland or through a forwarded X11 connection, and its sound plays here.
 
 ## Targets
