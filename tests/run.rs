@@ -201,10 +201,10 @@ fn a_signal_while_the_agent_does_not_answer() {
 fn a_signal_during_a_call() {
     let sandbox = Arc::new(Sandbox::new());
     let (port, (tx, rx)) = (free_port(), mpsc::channel());
-    let here = sandbox.clone();
+    let here = Arc::downgrade(&sandbox);
     // rembro waits for the agent, which looks whether this is an HTTP server.
     listen(port, move |_s| {
-        let _ = tx.send(Stopped::new(agent(&here)));
+        let _ = tx.send(Stopped::new(agent(&here.upgrade().unwrap())));
         thread::sleep(PATIENCE);
     });
     let mut session = sandbox.rembro(&[&format!("--ports={port}"), "exec:env"]);
