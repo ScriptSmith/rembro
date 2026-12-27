@@ -23,6 +23,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y "$RUNNER_TEMP/chrome.deb"
           google-chrome --version
-      - run: cargo test --test chromium -- --ignored
+      - run: cargo test --test chromium --test local -- --ignored
         env:
           REMBRO_TEST_CHROMIUM: google-chrome

@@ -18,8 +18,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      # The runner image comes with Google Chrome.
-      - run: cargo test --test chromium -- --ignored
+      # The runner image comes with Google Chrome and Firefox.
+      - run: cargo test --test chromium --test local -- --ignored
         env:
           REMBRO_TEST_CHROMIUM: google-chrome
       - run: cargo build --release --target x86_64-unknown-linux-musl

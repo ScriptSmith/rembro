@@ -262,7 +262,7 @@ For Chromium, `--stealth` changes these:
 
 Firefox has nothing for `--stealth` to leave out unless `--debug` is given. While its remote agent runs, Firefox sets `navigator.webdriver` to true, and no pref turns that off ([Mozilla bug 1719505](https://bugzilla.mozilla.org/show_bug.cgi?id=1719505)), so rembro refuses `--stealth` with `--debug` in Firefox.
 
-rembro keeps the settings that hold the browser's traffic inside the target, which are Chromium's `--host-resolver-rules` and WebRTC policy, and Firefox's DNS, DNS over HTTPS, HTTP/3 and WebRTC prefs ([How it works](how-it-works.md#networking-when-the-browser-runs-here)). A page can tell that the browser never uses HTTP/3, but a page that learnt this machine's address or DNS server as well as the target's would have a stronger sign.
+rembro keeps the settings that hold the browser's traffic inside the target, which are Chromium's `--host-resolver-rules` and WebRTC policy, and Firefox's DNS, DNS over HTTPS, HTTP/3 and WebRTC prefs ([How it works](how-it-works.md#networking-when-the-browser-runs-here)). A page can tell that the browser never uses HTTP/3, but a page that learnt this machine's address or DNS server as well as the target's would have a stronger sign. The `local` target has none of these settings, so HTTP/3 works there.
 
 When the browser runs here, it gets the target's timezone and language where the target names them:
 
