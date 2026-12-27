@@ -96,7 +96,8 @@ fn machine_for(uname: &str) -> Option<u16> {
 /// directories that are this user's own, since other users can make theirs in /tmp and /dev/shm
 /// first, or a link to one. `ls` tells what a directory is and whose it is in one look, because
 /// whoever made it could swap it between two. Nobody else can replace it once it is this user's.
-/// The first directory can be a link, since it is in the user's home directory.
+/// The first directory can be a link, if this user or root made it. Where XDG_CACHE_HOME is /tmp,
+/// anyone can make one there.
 fn script(hash: &str, size: usize) -> String {
     format!(
         r#"h={hash}; n={size}; u=$(id -u); why=
@@ -104,8 +105,8 @@ c=${{XDG_CACHE_HOME:-${{HOME:-/nonexistent}}/.cache}}/rembro
 skip() {{ [ -z "$why" ] || why="$why; "; why=$why$1; return 1; }}
 fail() {{ printf 'rembro-error %s\n' "$(printf %s "$1${{why:+ ($why)}}" | tr '\n' ' ')"; exit 1; }}
 own() {{
-  l=; [ "$1" != "$c" ] || l=L
-  set -- "$1" $(ls -ldn$l "$1" 2>/dev/null)
+  set -- "$1" $(ls -ldn "$1" 2>/dev/null)
+  case $2,$4 in l*,"$u"|l*,0) [ "$1" != "$c" ] || set -- "$1" $(ls -ldnL "$1" 2>/dev/null);; esac
   case $2,$4 in d*,"$u") ;; l*) skip "$1 is a link";; *) skip "$1 belongs to user ${{4:-?}}";; esac
 }}
 make() {{

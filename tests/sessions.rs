@@ -88,6 +88,29 @@ fn an_agent_behind_a_link_does_not_run() {
 }
 
 #[test]
+fn an_agent_behind_another_users_link_in_the_cache_does_not_run() {
+    let sandbox = Sandbox::new();
+    let ran = plant_agent(&sandbox);
+    let cache = sandbox.path("cache/rembro");
+    fs::rename(&cache, sandbox.path("planted")).unwrap();
+    symlink(sandbox.path("planted"), &cache).unwrap();
+    // A target where someone else made the link, as far as its shell can tell.
+    let target = sandbox.script(
+        "target",
+        &format!(
+            "#!/bin/bash\n\
+             ls() {{ if [ \"$*\" = '-ldn {}' ]; then echo lrwxrwxrwx 1 4242; else command ls \"$@\"; fi; }}\n\
+             eval \"$3\"\n",
+            cache.display()
+        ),
+    );
+    let session = sandbox.rembro(&[&format!("exec:{target}"), "http://localhost:1"]);
+    session.launch(2);
+    assert!(!exists(&ran), "the planted agent ran");
+    agent_in(next_dir(&sandbox));
+}
+
+#[test]
 fn the_agents_directory_in_the_cache_can_be_a_link() {
     let sandbox = Sandbox::new();
     let elsewhere = sandbox.path("elsewhere");
