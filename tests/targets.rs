@@ -24,7 +24,8 @@ struct Sshd(Child);
 
 impl Sshd {
     /// Starts the server and puts an `ssh` in the sandbox's `bin` that uses only `config`, in which
-    /// PORT stands for the server's port. None if this machine has no sshd.
+    /// PORT stands for the server's port. None if this machine has no sshd, or lacks the directory
+    /// that sshd needs when root runs it, which some systems make only with the service.
     fn start(sandbox: &Sandbox, config: &str) -> Option<Sshd> {
         let sshd = ["/usr/sbin/sshd", "/usr/bin/sshd"].into_iter().find(|p| Path::new(p).exists())?;
         let (dir, port) = (sandbox.path("ssh"), free_port());
@@ -58,13 +59,15 @@ impl Sshd {
         cmd.args(["-D", "-e", "-o", &format!("ListenAddress=127.0.0.1:{port}"), "-f"]).arg(dir.join("sshd_config"));
         let log = fs::File::create(dir.join("sshd.log")).unwrap();
         let mut server = Sshd(cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log).spawn().unwrap());
-        wait("sshd to listen", || {
+        let listens = wait("sshd to listen", || {
             if let Some(status) = server.0.try_wait().unwrap() {
-                panic!("sshd stopped ({status}): {}", fs::read_to_string(dir.join("sshd.log")).unwrap());
+                let log = fs::read_to_string(dir.join("sshd.log")).unwrap();
+                assert!(log.contains("Missing privilege separation directory"), "sshd stopped ({status}): {log}");
+                return Some(false);
             }
-            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok()
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok().map(|_| true)
         });
-        Some(server)
+        listens.then_some(server)
     }
 }
 
@@ -85,7 +88,7 @@ fn ssh_hosts_with_a_command_and_forwards() {
          LocalForward {taken} 127.0.0.1:1\nDynamicForward {free}\n"
     );
     let Some(_sshd) = Sshd::start(&sandbox, &config) else {
-        eprintln!("skipped, since this machine has no sshd");
+        eprintln!("skipped, since sshd is missing or can't run here");
         return;
     };
     let server = http_server(0, Duration::ZERO, "hello over ssh");
