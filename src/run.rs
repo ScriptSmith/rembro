@@ -18,7 +18,7 @@ pub fn run(r: &Run, s: &Session, common: &Common) -> Result<i32, String> {
     let links_profile = links.as_ref().map(profile::RunDir::profile);
     let dir: String = s.call(&Call::Mkdtemp)?;
     let gui = remote::setup_gui(s, &r.gui, &dir, false)?;
-    s.call::<String>(&Call::Shim)?;
+    host::take_urls(s)?;
     let mut argv = gui.wrapper.clone();
     // waypipe exits 0 whatever its program does, so the program's status goes in a file.
     let status_file = format!("{dir}/status");

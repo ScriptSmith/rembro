@@ -80,3 +80,65 @@ fn the_agent_goes_in_the_next_directory_when_the_first_takes_no_files() {
     let session = sandbox.rembro(&[&format!("exec:{target}"), "http://localhost:1"]);
     session.launch(1);
 }
+
+/// Puts rembro in a directory of its own that nothing more can be written to, as an install by
+/// root leaves it for everyone else, and returns its path.
+fn read_only_install(sandbox: &Sandbox) -> PathBuf {
+    let dir = sandbox.path("bin");
+    fs::create_dir(&dir).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_rembro"), dir.join("rembro")).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    dir.join("rembro")
+}
+
+#[test]
+fn the_local_target_leaves_rembros_own_directory_alone() {
+    let sandbox = Sandbox::new();
+    let rembro = read_only_install(&sandbox);
+    let install = rembro.parent().unwrap();
+    let session = sandbox.installed(&rembro, &["local", "http://localhost:1"]);
+    session.launch(1);
+    assert_eq!(fs::read_dir(install).unwrap().count(), 1);
+    fs::set_permissions(install, fs::Permissions::from_mode(0o755)).unwrap();
+    let open = sandbox.path("cache/rembro/local/bin/rembro-open");
+    assert!(sandbox.command(open).arg("http://localhost:1/a").status().unwrap().success());
+    session.wait_for_page("http://localhost:1/a");
+}
+
+#[test]
+fn a_session_goes_on_without_the_commands_that_open_pages() {
+    let sandbox = Sandbox::new();
+    // Neither the directory for the commands nor the one for the socket can be made.
+    fs::create_dir(sandbox.path("cache/rembro")).unwrap();
+    for file in ["cache/rembro/local", "cache/rembro/bin", "run/rembro"] {
+        fs::write(sandbox.path(file), "").unwrap();
+    }
+    for target in ["local", "exec:env"] {
+        let mut session = sandbox.rembro(&["run", "--display", "none", target, "sh", "-c", "echo out; exit 7"]);
+        assert_eq!(session.exit().code(), Some(7), "{}", session.stderr.text());
+        session.stderr.wait_for("can't open pages here");
+    }
+    let session = sandbox.rembro(&["local", "http://localhost:1"]);
+    session.launch(1);
+    session.stderr.wait_for("can't open pages here");
+}
+
+#[test]
+fn the_xdg_open_command_passes_other_things_to_the_targets_own() {
+    let sandbox = Sandbox::new();
+    for target in ["local", "exec:env"] {
+        let mut session = sandbox.rembro(&["run", "--display", "none", target, "true"]);
+        assert!(session.exit().success(), "{}", session.stderr.text());
+    }
+    fs::create_dir(sandbox.path("bin")).unwrap();
+    sandbox.script("bin/xdg-open", "#!/bin/sh\necho \"opened $1\"\n");
+    // Both targets' commands are in PATH, as in a program that one session starts in another.
+    let dirs = ["cache/rembro/local/bin", "cache/rembro/bin", "bin"].map(|d| sandbox.path(d));
+    let system = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(dirs.iter().cloned().chain(std::env::split_paths(&system))).unwrap();
+    for what in ["notes.txt", "http://localhost:1/"] {
+        let mut command = sandbox.command("timeout");
+        command.env("PATH", &path).arg("10").arg(dirs[0].join("xdg-open")).arg(what);
+        assert_eq!(String::from_utf8_lossy(&command.output().unwrap().stdout), format!("opened {what}\n"));
+    }
+}

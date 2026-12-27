@@ -225,7 +225,7 @@ fn prepare_target(
     if b.target_proxy {
         s.call::<serde_json::Value>(&Call::Configure { target_proxy: true })?;
     }
-    s.call::<String>(&Call::Shim)?;
+    host::take_urls(s)?;
     match debug {
         Some(requested) => {
             let port = requested.or(previous).unwrap_or(9222);

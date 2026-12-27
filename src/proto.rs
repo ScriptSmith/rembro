@@ -158,7 +158,8 @@ pub struct Info {
     /// The HTTP proxy the target's environment names, if any.
     pub proxy: Option<String>,
     pub protocol: u32,
-    /// The directory the agent runs from, where rembro keeps other uploaded tools.
+    /// The directory for the tools that rembro uploads: the one the agent runs from, or for the
+    /// local target, one in the cache.
     pub agent_dir: String,
     /// ID and ID_LIKE from /etc/os-release.
     pub os: Vec<String>,

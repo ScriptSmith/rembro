@@ -214,7 +214,7 @@ While the browser is open, rembro checks the target's listening ports every two 
 
 ### From programs in the target
 
-Programs in the target can open pages in rembro's browser. rembro writes `rembro-open` and an `xdg-open` wrapper to a `bin` directory next to its agent in the target, usually `~/.cache/rembro/bin`. Programs that rembro starts get that directory at the front of `PATH` and `BROWSER` set to its `rembro-open`, so OAuth flows and "open in browser" actions land in the browser that shares their network. For programs started some other way, set `BROWSER` to the same path in the target, or call `rembro-open URL`.
+Programs in the target can open pages in rembro's browser. rembro writes `rembro-open` and an `xdg-open` wrapper to a `bin` directory next to its agent in the target, usually `~/.cache/rembro/bin`. For the `local` target it is `~/.cache/rembro/local/bin`. If rembro can't write them, it says so and the session goes on without them. Programs that rembro starts get that directory at the front of `PATH` and `BROWSER` set to its `rembro-open`, so OAuth flows and "open in browser" actions land in the browser that shares their network. For programs started some other way, set `BROWSER` to the same path in the target, or call `rembro-open URL`.
 
 `rembro-open` sends the URL to the newest rembro session for that user, through a socket in `$XDG_RUNTIME_DIR/rembro` or `/tmp/rembro-UID`. Only `http` and `https` URLs are accepted, at most ten every ten seconds. The `xdg-open` wrapper passes anything else to the target's own `xdg-open`, and does the same with web URLs when no rembro session is running.
 

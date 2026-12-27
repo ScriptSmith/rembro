@@ -97,6 +97,16 @@ impl Sandbox {
         let stderr = child.stderr.take().map(Output::read).unwrap_or_default();
         Session { child, stdout, stderr, browser: self.path("browser") }
     }
+
+    /// Starts a copy of rembro that is at this path.
+    pub fn installed(&self, rembro: &Path, args: &[&str]) -> Session {
+        let mut cmd = self.command(rembro);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        let mut child = cmd.spawn().unwrap();
+        let stdout = child.stdout.take().map(Output::read).unwrap_or_default();
+        let stderr = child.stderr.take().map(Output::read).unwrap_or_default();
+        Session { child, stdout, stderr, browser: self.path("browser") }
+    }
 }
 
 impl Drop for Sandbox {

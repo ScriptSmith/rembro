@@ -65,7 +65,13 @@ pub fn main(args: &[String]) -> ! {
     sys::on_signals(move |_| {
         let _ = signalled.lock().unwrap().send(());
     });
+    // The local target's agent is rembro's own executable, which can be in a directory that only
+    // root can write to. Its directory is not the one that uploaded agents use, since a container
+    // can share this home directory and have no rembro at that path.
+    let local = args.iter().any(|a| a == "--local");
+    let dir = if local { util::cache_dir().join("rembro/local") } else { agent_dir() };
     let agent = Arc::new(Agent {
+        dir,
         procs: Mutex::new(HashMap::new()),
         groups: Mutex::new(Vec::new()),
         dirs: Mutex::new(Vec::new()),
@@ -87,6 +93,8 @@ pub fn main(args: &[String]) -> ! {
 }
 
 struct Agent {
+    /// Where the BROWSER and xdg-open commands go, and the tools that rembro uploads.
+    dir: PathBuf,
     /// Running processes by id, as process group ids.
     procs: Mutex<HashMap<u32, i32>>,
     /// Every process group started, to signal at exit even after their leaders exit.
@@ -202,7 +210,7 @@ impl Agent {
             shm_bytes,
             proxy: self.proxy.https.as_ref().or(self.proxy.http.as_ref()).map(|p| format!("{}:{}", p.host, p.port)),
             protocol: PROTOCOL,
-            agent_dir: agent_dir().to_string_lossy().into_owned(),
+            agent_dir: self.dir.to_string_lossy().into_owned(),
             os: os_ids(),
             display: std::env::var("DISPLAY").ok().filter(|d| !d.is_empty()),
             wayland_display: std::env::var("WAYLAND_DISPLAY")
@@ -352,10 +360,13 @@ impl Agent {
             return Ok(bin.clone());
         }
         let exe = fs::read_link("/proc/self/exe").map_err(|e| format!("cannot find the agent: {e}"))?;
-        let bin = agent_dir().join("bin");
+        let bin = self.dir.join("bin");
+        if !bin.is_absolute() {
+            return Err("HOME is not set, so there is no directory for its commands".into());
+        }
         fs::create_dir_all(&bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
         for (name, fallback) in [("rembro-open", ""), ("xdg-open", "--fallback xdg-open ")] {
-            let script = format!("#!/bin/sh\nexec {} open {fallback}\"$@\"\n", util::sh_quote(&exe.to_string_lossy()));
+            let script = format!("{WRAPPER}{} open {fallback}\"$@\"\n", util::sh_quote(&exe.to_string_lossy()));
             let path = bin.join(name);
             let tmp = bin.join(format!(".{name}.{}", std::process::id()));
             fs::write(&tmp, script)
@@ -734,11 +745,10 @@ pub fn open_main(args: &[String]) -> ! {
         }
     }
     if let Some(cmd) = fallback {
-        // Run the real command: the next one in PATH that is not in our own directory.
-        let own = agent_dir().join("bin");
+        // Run the real command: the next one in PATH that rembro did not write.
         let path = std::env::var_os("PATH").unwrap_or_default();
         if let Some(real) =
-            std::env::split_paths(&path).filter(|d| *d != own).map(|d| d.join(cmd)).find(|p| util::is_executable(p))
+            std::env::split_paths(&path).map(|d| d.join(cmd)).find(|p| util::is_executable(p) && !is_wrapper(p))
         {
             let err = Command::new(&real).args(args).exec();
             eprintln!("rembro-open: {}: {err}", real.display());
@@ -749,6 +759,18 @@ pub fn open_main(args: &[String]) -> ! {
         eprintln!("usage: rembro-open http(s)://URL");
     }
     std::process::exit(1);
+}
+
+/// How the BROWSER and xdg-open commands start, before the agent's path.
+const WRAPPER: &str = "#!/bin/sh\nexec ";
+
+/// Whether rembro wrote this command. PATH can have several of its directories in it, one for each
+/// target that shares the home directory, and their commands would run each other for ever.
+fn is_wrapper(path: &Path) -> bool {
+    let mut head = Vec::new();
+    File::open(path).is_ok_and(|f| f.take(8192).read_to_end(&mut head).is_ok())
+        && head.starts_with(WRAPPER.as_bytes())
+        && String::from_utf8_lossy(&head).contains(" open --fallback ")
 }
 
 fn send_url(url: &str) -> Result<(), String> {

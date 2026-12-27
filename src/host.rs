@@ -442,6 +442,18 @@ pub fn watch_ports(s: &Session, spec: PortSpec, exclude: Vec<u16>, seen: Option<
     });
 }
 
+/// Lets programs in the target open pages here. Nothing else in the session needs that, so where
+/// it can't be set up, the session goes on without it.
+pub fn take_urls(s: &Session) -> Result<(), String> {
+    match s.call::<String>(&Call::Shim) {
+        Err(e) if !s.conn.mux().is_closed() => {
+            eprintln!("rembro: programs in {} can't open pages here: {e}", s.label);
+            Ok(())
+        }
+        result => result.map(|_| ()),
+    }
+}
+
 /// Limits how often programs in the target can open tabs.
 pub struct Limiter(VecDeque<Instant>);
 
