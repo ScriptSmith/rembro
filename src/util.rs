@@ -481,6 +481,14 @@ fn same_file(_file: &fs::File, _path: &Path) -> bool {
     true
 }
 
+/// 32 hexadecimal digits that others can't guess: the standard library seeds the hash from the
+/// system's random numbers.
+pub fn secret() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = || std::hash::RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", random(), random())
+}
+
 /// Creates a new directory, private to this user, named `prefix` and six random characters.
 pub fn mkdtemp(base: &Path, prefix: &str) -> io::Result<PathBuf> {
     use std::hash::{BuildHasher, Hasher};
@@ -625,6 +633,12 @@ mod tests {
     fn urls() {
         assert_eq!(file_url("/tmp/a b/x.html"), "file:///tmp/a%20b/x.html");
         assert_eq!(file_url(r"C:\Users\me\x y.pac"), "file:///C:/Users/me/x%20y.pac");
+    }
+
+    #[test]
+    fn secrets() {
+        assert_eq!(secret().len(), 32);
+        assert_ne!(secret(), secret());
     }
 
     #[test]

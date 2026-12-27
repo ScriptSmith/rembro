@@ -5,12 +5,15 @@
 mod common;
 
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
-use common::{Sandbox, Session, exists, free_port, get, http_server, wait};
+use common::{PATIENCE, Sandbox, Session, exists, free_port, get, http_server, wait, wait_until};
 
 /// The agent that a session has put in `dir`.
 fn agent_in(dir: PathBuf) -> PathBuf {
@@ -277,4 +280,86 @@ fn programs_that_rembro_starts_use_their_own_session() {
     let mut left = sandbox.command(sandbox.path("cache/rembro/bin/rembro-open"));
     assert!(left.arg("http://localhost:1/left").env("REMBRO_SOCKET", own).status().unwrap().success());
     newer.stderr.wait_for("opening http://localhost:1/left");
+}
+
+/// A session with --debug on `port` whose first agent doesn't notice when its connection drops,
+/// and the page that the browser's debugging server has.
+fn half_open_session(sandbox: &Sandbox, port: u16) -> Session {
+    // What connects the first agent's pipes stays after the connection's own process has gone.
+    let target = counting_target(
+        sandbox,
+        "1) mkfifo in out\n\
+         sleep 120 >in <>out & echo $! >holder\n\
+         \"$@\" <in >out 3<&- &\n\
+         cat <&3 >in &\n\
+         exec cat <out 3<&-;;",
+    );
+    let session = sandbox.rembro(&[&format!("--debug={port}"), "--ports", "none", &target, "http://localhost:1"]);
+    let args = session.launch(1);
+    let profile = args.iter().find_map(|a| a.strip_prefix("--user-data-dir=")).unwrap();
+    let devtools = http_server(0, Duration::ZERO, "devtools");
+    fs::write(PathBuf::from(profile).join("DevToolsActivePort"), format!("{}\n/devtools\n", devtools.port())).unwrap();
+    wait_for_devtools(&session, port);
+    session
+}
+
+/// Lets the first agent of a `half_open_session` see the end of its input.
+fn end_first_agent(sandbox: &Sandbox) {
+    let holder = fs::read_to_string(sandbox.path("connection-1/holder")).unwrap();
+    unsafe { libc::kill(holder.trim().parse().unwrap(), libc::SIGKILL) };
+}
+
+/// Waits until programs in the target reach the browser's debugging server.
+fn wait_for_devtools(session: &Session, port: u16) {
+    let reached = wait_until(PATIENCE, || {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok()?;
+        s.set_read_timeout(Some(PATIENCE)).unwrap();
+        s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").ok()?;
+        let mut response = String::new();
+        s.read_to_string(&mut response).ok()?;
+        response.ends_with("devtools").then_some(())
+    });
+    reached.unwrap_or_else(|| panic!("nothing on port {port}; rembro said:\n{}", session.stderr.text()));
+}
+
+/// The sockets that agents in the target listen on for pages to open.
+fn sockets(sandbox: &Sandbox) -> Vec<PathBuf> {
+    let entries = fs::read_dir(sandbox.path("run/rembro")).unwrap().flatten().map(|e| e.path());
+    entries.filter(|p| p.extension().is_some_and(|e| e == "sock")).collect()
+}
+
+#[test]
+fn a_new_agent_takes_the_debugging_port_from_the_last_one() {
+    let sandbox = Sandbox::new();
+    let port = free_port();
+    let session = half_open_session(&sandbox, port);
+    let first = sockets(&sandbox);
+    // Only the session itself can end its agent.
+    let mut guess = UnixStream::connect(&first[0]).unwrap();
+    guess.write_all(b"end 0123456789abcdef0123456789abcdef\n").unwrap();
+    let mut reply = String::new();
+    guess.read_to_string(&mut reply).unwrap();
+    assert!(!reply.starts_with("ok"), "{reply}");
+    drop_connection(&sandbox, 1);
+    session.stderr.wait_for("rembro: reconnected to");
+    let said = session.stderr.text();
+    assert!(!said.contains("failed") && !said.contains("moved"), "{said}");
+    wait_for_devtools(&session, port);
+    let second = sockets(&sandbox);
+    assert!(second.len() == 1 && second != first, "{first:?} {second:?}");
+    end_first_agent(&sandbox);
+}
+
+#[test]
+fn rembro_waits_for_a_debugging_port_that_it_can_not_take_over() {
+    let sandbox = Sandbox::new();
+    // There is no directory for a socket that the new agent could reach the last one through.
+    fs::write(sandbox.path("run/rembro"), "").unwrap();
+    let port = free_port();
+    let session = half_open_session(&sandbox, port);
+    drop_connection(&sandbox, 1);
+    session.stderr.wait_for("asking for port");
+    end_first_agent(&sandbox);
+    session.stderr.wait_for("is back on port");
+    wait_for_devtools(&session, port);
 }

@@ -4,6 +4,7 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -229,10 +230,32 @@ fn prepare_target(
     match debug {
         Some(requested) => {
             let port = requested.or(previous).unwrap_or(9222);
-            Ok(Some(host::debug_listener(s, port, requested.is_none())?))
+            Ok(Some(host::debug_listener(&s.conn.mux(), port, requested.is_none())?))
         }
         None => Ok(None),
     }
+}
+
+/// Asks for the debugging port again for a while, when the session has just lost it to a reconnect:
+/// the agent that had it can take a minute to notice that its connection dropped.
+fn retry_debug(s: &Session, port: u16) {
+    let (mux, tx, stop, label) = (s.conn.mux(), s.sender.clone(), s.stopping.clone(), s.label.clone());
+    eprintln!("rembro: asking for port {port} again for the next two minutes");
+    thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_secs(2));
+            // The next reconnect asks for the port itself.
+            if mux.is_closed() || stop.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Ok(port) = host::debug_listener(&mux, port, false) {
+                let _ = tx.send(HostEvent::DebugPort(port));
+                return;
+            }
+        }
+        eprintln!("rembro: port {port} is still taken, so programs in {label} can't reach the browser");
+    });
 }
 
 pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
@@ -538,7 +561,20 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
                         }
                         eprintln!("rembro: reconnected to {}", s.label);
                     }
-                    Err(e) => eprintln!("rembro: reconnected to {}, but setting it up failed: {e}", s.label),
+                    Err(e) => {
+                        eprintln!("rembro: reconnected to {}, but setting it up failed: {e}", s.label);
+                        if let Some(Some(port)) = debug
+                            && !s.conn.mux().is_closed()
+                        {
+                            retry_debug(s, port);
+                        }
+                    }
+                }
+            }
+            Ok(HostEvent::DebugPort(port)) => {
+                eprintln!("rembro: the debugging endpoint in {} is back on port {port}", s.label);
+                if let Some(host_port) = host_debug {
+                    connect_debugger(s, browser.family, &profile, host_port, port, s.verbose);
                 }
             }
             Ok(HostEvent::Agent(Event::Open { url })) => {

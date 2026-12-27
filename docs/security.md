@@ -62,6 +62,8 @@ When the browser runs here, rembro's SOCKS server listens on a random port on 12
 
 The socket that `rembro-open` and the `xdg-open` wrapper use is in a directory that only your user in the target can open, `$XDG_RUNTIME_DIR/rembro` or `/tmp/rembro-UID`. Only `http` and `https` URLs without spaces or control characters are accepted, at most ten every ten seconds. The agent in the target checks each URL, and rembro on this machine checks it again, because a compromised target could send anything, and a "URL" that starts with `-` would reach the browser as a command-line option. rembro also applies the rate limit.
 
+The same socket lets the new agent of a session that has reconnected end the old one. It takes a random ID that only the session's own agents have, so a program that can only reach the socket can open pages and nothing else.
+
 ## Chromium as root
 
 When the target runs a remote Chromium as root, rembro adds `--no-sandbox`, since Chromium won't start as root with its sandbox on, and prints a warning that the sandbox is off.

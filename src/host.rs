@@ -37,6 +37,8 @@ pub enum HostEvent {
     AgentClosed(u32),
     Signal(i32),
     BrowserExited(Option<i32>, Option<i32>),
+    /// The target's debugging port, which a reconnect could not have at first.
+    DebugPort(u16),
     /// The port watcher found a new HTTP server.
     NewServer(String),
     Reconnected(Box<Link>),
@@ -281,6 +283,8 @@ impl Conn {
 }
 
 pub struct Session {
+    /// Known only to this session's agents, so that a new one can end the one before it.
+    id: String,
     pub conn: Arc<Conn>,
     link: Mutex<Option<Link>>,
     pub handler: Arc<HostHandler>,
@@ -395,6 +399,7 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
     }
     READY.store(true, Ordering::SeqCst);
     Ok(Session {
+        id: util::secret(),
         conn: Arc::new(Conn(RwLock::new(link.mux.clone()))),
         events: Events { from: rx, link: Cell::new(link.id), ended: RefCell::default() },
         link: Mutex::new(Some(link)),
@@ -510,7 +515,7 @@ pub fn watch_ports(s: &Session, spec: PortSpec, exclude: Vec<u16>, seen: Option<
 /// Lets programs in the target open pages here. Nothing else in the session needs that, so where
 /// it can't be set up, the session goes on without it.
 pub fn take_urls(s: &Session, headless: bool) -> Result<(), String> {
-    match s.call::<String>(&Call::Shim { headless }) {
+    match s.call::<String>(&Call::Shim { session: s.id.clone(), headless }) {
         Err(e) if !s.conn.mux().is_closed() => {
             eprintln!("rembro: programs in {} can't open pages here: {e}", s.label);
             Ok(())
@@ -542,9 +547,9 @@ impl Limiter {
 
 /// Listens for debugging clients on the target's loopback and returns the port: `port`,
 /// or with `fallback`, any free one if that is taken.
-pub fn debug_listener(s: &Session, port: u16, fallback: bool) -> Result<u16, String> {
+pub fn debug_listener(mux: &Mux, port: u16, fallback: bool) -> Result<u16, String> {
     let listen =
-        |host: &str, port| s.call::<u16>(&Call::Listen { id: DEBUG_ID, addr: Addr::Tcp { host: host.into(), port } });
+        |host: &str, port| mux.call::<u16>(&Call::Listen { id: DEBUG_ID, addr: Addr::Tcp { host: host.into(), port } });
     let port = match listen("127.0.0.1", port) {
         Ok(p) => p,
         Err(_) if fallback => listen("127.0.0.1", 0)?,

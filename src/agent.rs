@@ -80,6 +80,7 @@ pub fn main(args: &[String]) -> ! {
         restores: Mutex::new(Vec::new()),
         ports: Mutex::new(HashMap::new()),
         shim: Mutex::new(None),
+        took_over: AtomicBool::new(false),
         next_proc: AtomicU32::new(1),
         target_proxy: AtomicBool::new(false),
         proxy: ProxyEnv::from_env(),
@@ -111,6 +112,8 @@ struct Agent {
     /// The directory with the BROWSER and xdg-open commands, and the socket they send URLs to,
     /// once `Call::Shim` set them up.
     shim: Mutex<Option<(PathBuf, PathBuf)>>,
+    /// Whether this agent ended the one that its session had before.
+    took_over: AtomicBool,
     next_proc: AtomicU32,
     target_proxy: AtomicBool,
     proxy: ProxyEnv,
@@ -304,7 +307,7 @@ impl Agent {
                 Value::Null
             }
             Call::Stat { path } => json!(fs::metadata(self.path(&path)?).ok().map(|m| m.len())),
-            Call::Shim { headless } => json!(self.shim(mux, headless)?.to_string_lossy()),
+            Call::Shim { session, headless } => json!(self.shim(mux, session, headless)?.to_string_lossy()),
             Call::ExtraCas => json!(extra_cas()),
             Call::Capture { argv, timeout_ms } => json!(capture(&argv, Duration::from_millis(timeout_ms))?),
             Call::Profile { profile, family, target } => {
@@ -355,12 +358,29 @@ impl Agent {
         })
     }
 
-    /// Writes the BROWSER and xdg-open commands, and listens for the URLs they send.
-    fn shim(&self, mux: &Arc<Mux>, headless: bool) -> Result<PathBuf, String> {
+    /// Listens for the URLs that the BROWSER and xdg-open commands send, and writes the commands.
+    fn shim(self: &Arc<Self>, mux: &Arc<Mux>, session: String, headless: bool) -> Result<PathBuf, String> {
         let mut shim = self.shim.lock().unwrap();
         if let Some((bin, _)) = &*shim {
             return Ok(bin.clone());
         }
+        let dir = socket_dir(std::env::var("XDG_RUNTIME_DIR").ok().as_deref())
+            .ok_or("no private directory for the URL socket")?;
+        let kind = if headless { HEADLESS } else { SOCKET };
+        let path = dir.join(format!("{kind}{}.sock", std::process::id()));
+        let _ = fs::remove_file(&path);
+        self.took_over.store(end_agent_of(&session), Ordering::Relaxed);
+        let l = UnixListener::bind(&path).map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        self.files.lock().unwrap().push(path.clone());
+        let (me, mux) = (self.clone(), mux.clone());
+        thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let (me, mux, session) = (me.clone(), mux.clone(), session.clone());
+                thread::spawn(move || me.answer(&mux, s, &session));
+            }
+        });
+
         let exe = fs::read_link("/proc/self/exe").map_err(|e| format!("cannot find the agent: {e}"))?;
         let bin = self.dir.join("bin");
         if !bin.is_absolute() {
@@ -376,35 +396,30 @@ impl Agent {
                 .and_then(|_| fs::rename(&tmp, &path))
                 .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         }
-        let dir = socket_dir(std::env::var("XDG_RUNTIME_DIR").ok().as_deref())
-            .ok_or("no private directory for the URL socket")?;
-        let kind = if headless { HEADLESS } else { SOCKET };
-        let path = dir.join(format!("{kind}{}.sock", std::process::id()));
-        let _ = fs::remove_file(&path);
-        let l = UnixListener::bind(&path).map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        self.files.lock().unwrap().push(path.clone());
-        let mux = mux.clone();
-        thread::spawn(move || {
-            for s in l.incoming().flatten() {
-                let mux = mux.clone();
-                thread::spawn(move || {
-                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-                    let mut line = Vec::new();
-                    let _ = io::BufReader::new(&s).take(8193).read_until(b'\n', &mut line);
-                    let url = String::from_utf8_lossy(&line).trim().to_string();
-                    let reply = if util::is_web_url(&url) {
-                        mux.event(&Event::Open { url });
-                        "ok\n"
-                    } else {
-                        "only http and https URLs can be opened\n"
-                    };
-                    let _ = (&s).write_all(reply.as_bytes());
-                });
-            }
-        });
         *shim = Some((bin.clone(), path));
         Ok(bin)
+    }
+
+    /// Answers one line on the socket: a URL to open, or from this session's next agent, a
+    /// request to exit.
+    fn answer(self: &Arc<Self>, mux: &Arc<Mux>, s: UnixStream, session: &str) {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut line = Vec::new();
+        let _ = io::BufReader::new(&s).take(8193).read_until(b'\n', &mut line);
+        let line = String::from_utf8_lossy(&line).trim().to_string();
+        let reply = if line.strip_prefix(END) == Some(session) {
+            let _ = (&s).write_all(b"ok\n");
+            self.closed();
+            // The next agent waits for the end of this connection, which comes as this one exits.
+            std::mem::forget(s);
+            return;
+        } else if util::is_web_url(&line) {
+            mux.event(&Event::Open { url: line });
+            "ok\n"
+        } else {
+            "only http and https URLs can be opened\n"
+        };
+        let _ = (&s).write_all(reply.as_bytes());
     }
 
     fn runtime_base(&self) -> PathBuf {
@@ -421,7 +436,21 @@ impl Agent {
                 if !reserved && !self.reserve_port(port) {
                     return Err(format!("cannot listen on {host}:{port}: another rembro session is about to use it"));
                 }
-                let l = TcpListener::bind((host.as_str(), port)).map_err(|e| {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                let l = loop {
+                    match TcpListener::bind((host.as_str(), port)) {
+                        // The session's last agent may still be letting go of it.
+                        Err(e)
+                            if e.kind() == io::ErrorKind::AddrInUse
+                                && self.took_over.load(Ordering::Relaxed)
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        result => break result,
+                    }
+                };
+                let l = l.map_err(|e| {
                     // Something other than rembro has it, and may let it go.
                     if !reserved {
                         self.ports.lock().unwrap().remove(&port);
@@ -811,16 +840,42 @@ fn sockets() -> Vec<PathBuf> {
     own.into_iter().chain(socks.into_iter().map(|s| s.2)).collect()
 }
 
+/// Connects to an agent's socket, or deletes one that an agent left behind.
+fn connect_socket(path: &Path) -> Option<UnixStream> {
+    match UnixStream::connect(path) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            if e.kind() == io::ErrorKind::ConnectionRefused && sys::is_socket(path) {
+                let _ = fs::remove_file(path);
+            }
+            None
+        }
+    }
+}
+
+/// What asks an agent to exit, with its session's ID after it.
+const END: &str = "end ";
+
+/// Ends the agent that `session` had on an earlier connection, and waits for it to exit. Where the
+/// target has not noticed that the connection dropped, it would go on for a minute or more, with
+/// its hold on the debugging port. Returns whether there was one.
+fn end_agent_of(session: &str) -> bool {
+    sockets().iter().any(|path| {
+        let Some(mut s) = connect_socket(path) else { return false };
+        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut reply = [0u8; 3];
+        let ended = writeln!(s, "{END}{session}").and_then(|_| s.read_exact(&mut reply)).is_ok() && reply == *b"ok\n";
+        if ended {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+            let _ = s.read(&mut reply);
+        }
+        ended
+    })
+}
+
 fn send_url(url: &str) -> Result<(), String> {
     for path in sockets() {
-        let mut s = match UnixStream::connect(&path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                let _ = fs::remove_file(&path);
-                continue;
-            }
-            Err(_) => continue,
-        };
+        let Some(mut s) = connect_socket(&path) else { continue };
         let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
         s.write_all(format!("{url}\n").as_bytes()).map_err(|e| e.to_string())?;
         let mut reply = String::new();
