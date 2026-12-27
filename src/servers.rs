@@ -107,6 +107,9 @@ pub fn find(s: &Session, spec: &PortSpec, exclude: &[u16], watching: bool) -> Re
     } else {
         eprintln!("rembro: {}", ports.none());
     }
+    if let Some(left_out) = ports.left_out() {
+        eprintln!("rembro: {left_out}");
+    }
     Ok(found)
 }
 
@@ -169,7 +172,9 @@ enum State {
     Open,
     /// Accepted the connection and never answered.
     Silent,
-    /// Is no HTTP server, or usually another service's and not asked.
+    /// Is not asked, since it is another service's usual port.
+    LeftOut,
+    /// Is no HTTP server.
     Other,
 }
 
@@ -223,7 +228,7 @@ impl Ports {
                 None if self.spec.contains(port) => Try { closed: None, tls: true, before },
                 None => {
                     if self.spec.leaves_out(port) {
-                        self.set(port, State::Other, "is usually another service's, so rembro doesn't ask it");
+                        self.set(port, State::LeftOut, "is usually another service's, so rembro doesn't ask it");
                     }
                     continue;
                 }
@@ -296,6 +301,18 @@ impl Ports {
         })
     }
 
+    /// What to say about the ports that rembro didn't ask, when nothing else gets a tab.
+    fn left_out(&self) -> Option<String> {
+        let ports = self.which(|s| matches!(s, State::LeftOut));
+        (!ports.is_empty()).then(|| {
+            let list = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(",");
+            format!(
+                "did not ask {}, usually a database's or a similar service's; for an HTTP server there, pass --ports {list}",
+                name_ports(&ports)
+            )
+        })
+    }
+
     /// The ports that have not answered yet, and with `again`, those to be asked again.
     fn waiting(&self, again: bool) -> Vec<u16> {
         self.which(|s| matches!(s, State::Asked(_)) || again && matches!(s, State::Again(..)))
@@ -365,5 +382,16 @@ mod tests {
             );
             assert_eq!(ports.none(), gave_up);
         }
+    }
+
+    #[test]
+    fn ports_that_are_left_out_are_named() {
+        let mut ports = ports(true);
+        ports.look(&[3000, 40000], true);
+        assert_eq!(ports.left_out(), None);
+        ports.look(&[22, 3000, 9092, 40000], false);
+        let left_out = "did not ask ports 22, 9092, usually a database's or a similar service's; \
+                        for an HTTP server there, pass --ports 22,9092";
+        assert_eq!(ports.left_out().as_deref(), Some(left_out));
     }
 }

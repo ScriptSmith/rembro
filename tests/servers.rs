@@ -340,3 +340,29 @@ fn a_session_ends_while_pages_wait() {
     assert_eq!(session.exit().code(), Some(128 + 15));
     assert!(session.pages().is_empty(), "{:?}", session.pages());
 }
+
+/// Runs the target in a network of its own, so that rembro can look at every port, with something
+/// that listens on Kafka's port.
+#[test]
+fn ports_that_were_left_out_are_named_when_nothing_was_found() {
+    let isolated = Command::new("unshare").args(["-rn", "ip", "link", "set", "lo", "up"]).output();
+    if !isolated.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped, since this user can't make a network of its own here");
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let serve = r#"$s = IO::Socket::INET->new(LocalAddr => "127.0.0.1:9092", Listen => 9) or die;
+        $p = getppid; sleep 1 while getppid == $p"#;
+    let serve = sandbox.script("serve", serve);
+    let inside = format!(
+        "#!/bin/sh\nip link set lo up\nperl -MIO::Socket {serve} >/dev/null 2>&1 &\n\
+         until grep -q 0100007F:2384 /proc/net/tcp; do sleep 0.05; done\nexec \"$@\"\n"
+    );
+    let inside = sandbox.script("inside", &inside);
+    let target = sandbox.script("target", &format!("#!/bin/sh\nexec unshare -rn {inside} \"$@\"\n"));
+    let session = sandbox.rembro(&[&format!("exec:{target}")]);
+    session.stderr.wait_for("no HTTP servers are listening");
+    session.stderr.wait_for("did not ask port 9092, ");
+    session.stderr.wait_for("pass --ports 9092");
+    session.launch(1);
+}
