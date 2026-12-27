@@ -678,8 +678,12 @@ mod tests {
         assert_eq!(answers(&[data(5), frame(EOF, &[])], WINDOW), [OPEN_OK, WINDOW]);
         // More than the window, while nobody reads.
         answers(&vec![data(CHUNK); 3 * WINDOW_SIZE as usize / CHUNK], CLOSE);
-        for frames in [vec![data(0)], vec![frame(EOF, &[]); 2], vec![frame(EOF, &[]), data(5)]] {
+        for frames in [vec![data(0)], vec![frame(EOF, &[]); 2]] {
             assert_eq!(answers(&frames, CLOSE), [OPEN_OK, CLOSE]);
         }
+        // Data after the end, while what came before it is still on its way out.
+        let mut frames = vec![data(CHUNK); WINDOW_SIZE as usize / CHUNK - 1];
+        frames.extend([frame(EOF, &[]), data(5)]);
+        answers(&frames, CLOSE);
     }
 }
