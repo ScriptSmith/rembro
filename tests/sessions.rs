@@ -379,6 +379,19 @@ fn a_new_agent_takes_the_debugging_port_from_the_last_one() {
 }
 
 #[test]
+fn sessions_that_hang_hold_a_new_one_up_only_once() {
+    let sandbox = Sandbox::new();
+    let dir = sandbox.path("run/rembro");
+    fs::create_dir(&dir).unwrap();
+    let _hung: Vec<_> = (1..=8).map(|n| UnixListener::bind(dir.join(format!("open-{n}.sock"))).unwrap()).collect();
+    let start = Instant::now();
+    let session = sandbox.rembro(&["exec:env", "http://localhost:1"]);
+    session.launch(1);
+    // rembro waits two seconds for an agent to answer.
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+}
+
+#[test]
 fn rembro_waits_for_a_debugging_port_that_it_can_not_take_over() {
     let sandbox = Sandbox::new();
     // There is no directory for a socket that the new agent could reach the last one through.

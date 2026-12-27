@@ -887,19 +887,28 @@ const END: &str = "end ";
 
 /// Ends the agent that `session` had on an earlier connection, and waits for it to exit. Where the
 /// target has not noticed that the connection dropped, it would go on for a minute or more, with
-/// its hold on the debugging port. Returns whether there was one.
+/// its hold on the debugging port. Returns whether there was one. It asks every agent at the same
+/// time, since each one that hangs takes two seconds.
 fn end_agent_of(session: &str) -> bool {
-    sockets().iter().any(|path| {
-        let Some(mut s) = connect_socket(path) else { return false };
-        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-        let mut reply = [0u8; 3];
-        let ended = writeln!(s, "{END}{session}").and_then(|_| s.read_exact(&mut reply)).is_ok() && reply == *b"ok\n";
-        if ended {
-            let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-            let _ = s.read(&mut reply);
-        }
-        ended
-    })
+    let (tx, rx) = mpsc::channel();
+    for path in sockets() {
+        let (tx, request) = (tx.clone(), format!("{END}{session}\n"));
+        thread::spawn(move || tx.send(end_agent_at(&path, &request)));
+    }
+    drop(tx);
+    rx.iter().any(|ended| ended)
+}
+
+fn end_agent_at(path: &Path, request: &str) -> bool {
+    let Some(mut s) = connect_socket(path) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut reply = [0u8; 3];
+    let ended = s.write_all(request.as_bytes()).and_then(|_| s.read_exact(&mut reply)).is_ok() && reply == *b"ok\n";
+    if ended {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = s.read(&mut reply);
+    }
+    ended
 }
 
 /// Hands a URL to a session, and returns None if there is none to take it.
