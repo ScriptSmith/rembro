@@ -12,7 +12,7 @@ rembro runs on Linux, macOS and Windows. Its targets run Linux.
 rembro                                           # a tab for each dev server on this Linux machine
 rembro ssh:devbox                                # a tab for each dev server on devbox
 rembro docker:shop-web-1 http://api:8000         # a Compose service, by its name
-rembro k8s:shop/api-7d9f http://orders.shop.svc  # a cluster service, no kubectl port-forward
+rembro k8s:shop/deploy/api http://orders.shop    # a cluster service, no kubectl port-forward
 rembro ssh:bastion http://10.0.4.12:3000         # an address only the bastion can reach
 rembro ssh:bastion,ssh:box,docker:web            # a container on a host behind the bastion
 rembro --remote ssh:devbox                       # run the browser on devbox, show its window here
@@ -83,7 +83,7 @@ Too big or complicated for your liking? Get most of the functionality with a 100
 | `docker:NAME`, `podman:NAME`, `nerdctl:NAME` | a running container |
 | `apple-container:NAME` | a container run by Apple's `container` tool |
 | `sbx:SANDBOX` | a Docker sbx sandbox |
-| `k8s:[NAMESPACE/]POD[/CONTAINER]` | a pod in kubectl's current context |
+| `k8s:[@CONTEXT/][NAMESPACE/][KIND/]NAME[/CONTAINER]` | a Kubernetes pod, or a pod of a deployment, service or other workload, such as `k8s:shop/deploy/api` |
 | `incus:INSTANCE`, `lxc:INSTANCE` | an Incus or LXD instance |
 | `wsl:DISTRO` | a WSL distribution |
 | `exec:COMMAND` | any command that runs its arguments in the target, such as `exec:'docker compose exec -T web'` |
@@ -112,7 +112,7 @@ Programs in the target can open pages in rembro's browser through `BROWSER` and 
 ## Documentation
 
 - [docs/install.md](docs/install.md): the install script, release archives for Linux, macOS and Windows, and Cargo.
-- [docs/usage.md](docs/usage.md): targets, containers and VMs, browsers, profiles, opening pages, `--debug`, `rembro run`, `rembro install`, displays on macOS and Windows, and every option.
+- [docs/usage.md](docs/usage.md): targets, Kubernetes, containers and VMs, browsers, profiles, opening pages, `--debug`, `rembro run`, `rembro install`, displays on macOS and Windows, and every option.
 - [docs/how-it-works.md](docs/how-it-works.md): the agent, its transport, other architectures, networking, display and sound forwarding, reconnects, and building rembro.
 - [docs/security.md](docs/security.md): what the target can see and do, debugging, X11, sound, CA trust and the local SOCKS server.
 - [docs/bash.md](docs/bash.md): rembro.sh, the core of rembro in a bash script, how it works, and what it leaves out.

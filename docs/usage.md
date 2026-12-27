@@ -1,6 +1,6 @@
 # Using rembro
 
-This page covers targets, containers and VMs, choosing a browser, profiles, opening pages, letting a program drive the browser, `--stealth`, `rembro run`, `rembro install`, displays on macOS and Windows, and the command-line options.
+This page covers targets, Kubernetes, containers and VMs, choosing a browser, profiles, opening pages, letting a program drive the browser, `--stealth`, `rembro run`, `rembro install`, displays on macOS and Windows, and the command-line options.
 
 ## Targets
 
@@ -11,10 +11,10 @@ This page covers targets, containers and VMs, choosing a browser, profiles, open
 | `docker:CONTAINER`, `podman:CONTAINER`, `nerdctl:CONTAINER` | `docker exec -i`, `podman exec -i` or `nerdctl exec -i` |
 | `apple-container:CONTAINER` | `container exec -i`, with Apple's container tool on macOS |
 | `sbx:SANDBOX` | `sbx exec -i` |
-| `k8s:[NAMESPACE/]POD[/CONTAINER]` | `kubectl exec -i`, in kubectl's current context |
+| `k8s:[@CONTEXT/][NAMESPACE/][KIND/]NAME[/CONTAINER]` | `kubectl exec -i`, in kubectl's current context or in CONTEXT ([Kubernetes](#kubernetes)) |
 | `incus:INSTANCE`, `lxc:INSTANCE` | `incus exec` or `lxc exec` |
 | `wsl:DISTRO` | `wsl.exe --distribution DISTRO --exec`, on Windows |
-| `exec:COMMAND` | `COMMAND sh -c ...`, for example `exec:'docker compose exec -T web'` or `exec:'kubectl --context prod exec -i web --'` |
+| `exec:COMMAND` | `COMMAND sh -c ...`, for example `exec:'docker compose exec -T web'` |
 | `TARGET,TARGET...` | each target's command inside the one before it, so `ssh:bastion,ssh:box,docker:web` runs `ssh -J bastion box docker exec -i web sh -c ...` ([Targets inside targets](#targets-inside-targets)) |
 
 `localhost` is another name for `local`, and `kube:` and `kubectl:` are other names for `k8s:`. A `//` after the colon is ignored, so `ssh://me@box:2222` also works.
@@ -38,6 +38,30 @@ rembro runs each target's command inside the one before it, and quotes the rest 
 Adjacent `ssh:` targets become one `ssh -J`, so `ssh:bastion,ssh:box` runs `ssh -J bastion box`. Your keys and ssh config stay on this machine, and the jump hosts need to allow TCP forwarding, as they do for any `ssh -J`. For one bastion, you can instead set `ProxyJump bastion` for box in your ssh config and use `ssh:box`.
 
 A comma starts the next target only when a target type and a colon follow it, so commas inside an `exec:` command stay part of the command. `local` can't be part of a chain. Each chain gets its own profiles, as other targets do.
+
+### Kubernetes
+
+| Target | What it is |
+|---|---|
+| `k8s:api-7d9f` | a pod in the current namespace |
+| `k8s:shop/api-7d9f` | a pod in the namespace `shop` |
+| `k8s:shop/api-7d9f/app` | that pod's container `app` |
+| `k8s:shop/deploy/api` | a pod of the deployment `api` in the namespace `shop` |
+| `k8s:shop/deploy/api/app` | that pod's container `app` |
+| `k8s:deploy/api` | a pod of the deployment `api` in the current namespace |
+| `k8s:@prod/shop/deploy/api` | the same as `k8s:shop/deploy/api`, in kubectl's context `prod` |
+
+KIND is `pod`, `deploy`, `sts`, `ds`, `rs`, `rc`, `job` or `svc`, or another of kubectl's names for one of these, such as `deployment`, `deployments` or `deployment.apps`. kubectl picks one of the pods that belong to it. Pods get new names with each rollout, so with the workload's name instead, rembro reconnects to a new pod when a rollout ends the one it uses, and `--profile NAME` finds the same profile next time. Without CONTAINER, kubectl picks the container too.
+
+A context ends at the first `/`. When its name has a `/` in it, as the ARNs that name EKS clusters do, end it with `//` instead:
+
+```sh
+rembro k8s:@arn:aws:eks:us-east-1:123456789012:cluster/prod//shop/deploy/api
+```
+
+Without a context, the same target means a different cluster once you change kubectl's current context, and rembro follows that when it reconnects. Each context has its own `--profile` profiles.
+
+When a namespace, pod or workload is itself called `deploy`, `service` or another kind's name, write the target out as `NAMESPACE/KIND/NAME` or `NAMESPACE/KIND/NAME/CONTAINER`, which can mean only one thing. For example, `k8s:service/web` is the service `web` in the current namespace, and `k8s:service/pod/web` is the pod `web` in the namespace `service`.
 
 ### Containers and VMs
 

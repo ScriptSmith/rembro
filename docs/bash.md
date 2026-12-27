@@ -8,7 +8,7 @@ curl -fsSLO https://raw.githubusercontent.com/ScriptSmith/rembro/main/rembro.sh 
 ./rembro.sh docker:shop-web-1 http://api:8000
 ```
 
-It takes `ssh:`, `docker:`, `podman:`, `sbx:`, `k8s:` and `exec:` targets, written the same way as rembro's but without the `kube:` and `kubectl:` aliases or a `//` after the colon. `REMBRO_BROWSER` sets the browser command; by default it uses the first Chromium-based browser it finds, then Firefox. `./rembro.sh --help` lists the targets.
+It takes `ssh:`, `docker:`, `podman:`, `sbx:`, `k8s:` and `exec:` targets, written the same way as rembro's but without the `kube:` and `kubectl:` aliases or a `//` after the colon. Its `k8s:` targets are pods in kubectl's current context, and it has no `@CONTEXT` or `KIND/NAME`. `REMBRO_BROWSER` sets the browser command; by default it uses the first Chromium-based browser it finds, then Firefox. `./rembro.sh --help` lists the targets.
 
 It needs bash 4.4 or later and curl here, plus socat for targets other than `ssh:`, and bash or `nc` in those targets.
 

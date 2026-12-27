@@ -12,7 +12,10 @@ Targets:
   docker:CONTAINER                 a running Docker container (also podman:, nerdctl:)
   apple-container:CONTAINER        a container run by Apple's container tool on macOS
   sbx:SANDBOX                      a Docker sbx sandbox
-  k8s:[NAMESPACE/]POD[/CONTAINER]  a Kubernetes pod in kubectl's current context
+  k8s:[@CONTEXT/][NAMESPACE/][KIND/]NAME[/CONTAINER]
+                                   a Kubernetes pod, or a pod of the deploy, sts, svc or
+                                   other KIND called NAME; a CONTEXT with / in it ends
+                                   with //, and without one kubectl's current one is used
   incus:INSTANCE, lxc:INSTANCE     an Incus or LXD instance
   wsl:DISTRO                       a WSL distribution on Windows
   exec:COMMAND                     any command that runs its arguments in the target,
@@ -32,7 +35,7 @@ Examples:
   rembro                                open this machine's dev servers, on Linux
   rembro sbx:myapp                      open the sandbox's dev servers in a browser here
   rembro docker:web http://localhost:3000 -b firefox
-  rembro k8s:shop/api-7d9f http://orders.shop.svc:8080
+  rembro k8s:shop/deploy/api http://orders.shop.svc:8080
   rembro ssh:bastion,ssh:box,docker:web a container on a host behind a bastion
   rembro --remote ssh:devbox            run Chromium on devbox and show its window here
   rembro --debug sbx:myapp              let an agent in the sandbox drive the browser

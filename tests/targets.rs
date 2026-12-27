@@ -101,3 +101,40 @@ fn ssh_hosts_with_a_command_and_forwards() {
         fs::create_dir(sandbox.path("browser")).unwrap();
     }
 }
+
+#[test]
+fn a_deployment_in_another_cluster() {
+    let sandbox = Sandbox::new();
+    fs::create_dir(sandbox.path("bin")).unwrap();
+    let log = sandbox.path("kubectl.log");
+    // The command to run is on several lines, so the first has all of kubectl's own arguments.
+    let kubectl = format!(
+        "#!/bin/sh\necho \"$$ $*\" | head -n 1 >>{}\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+        log.display()
+    );
+    sandbox.script("bin/kubectl", &kubectl);
+    let runs = || -> Vec<(String, String)> {
+        let log = fs::read_to_string(&log).unwrap_or_default();
+        log.lines()
+            .map(|l| {
+                let (pid, args) = l.split_once(' ').unwrap();
+                (pid.to_string(), args.split(" sh -c ").next().unwrap().to_string())
+            })
+            .collect()
+    };
+    let server = http_server(0, Duration::ZERO, "hello from the pod");
+    let url = format!("http://localhost:{}", server.port());
+    let target = "k8s:@arn:aws:eks:us-east-1:123:cluster/prod//shop/deploy/api/app";
+    let session = rembro(&sandbox, &["--profile", "work", target, &url]);
+    let profile = session.launch(1).into_iter().find(|a| a.starts_with("--user-data-dir=")).unwrap();
+    assert!(profile.contains("/k8s-shop_deployment_api_app@arn-aws-eks-us-east-1-123-cluster-prod-"), "{profile}");
+    let args = "--context arn:aws:eks:us-east-1:123:cluster/prod exec -i -n shop deploy/api -c app --";
+    assert_eq!(runs().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), [args]);
+
+    // A rollout ends the pod, and kubectl picks one of the deployment's new pods.
+    assert!(Command::new("kill").args(["-s", "KILL", &runs()[0].0]).status().unwrap().success());
+    session.stderr.wait_for("reconnected to k8s:");
+    assert_eq!(runs().last().unwrap().1, args);
+    let response = get(session.connect("localhost", server.port()).unwrap(), "localhost", "/");
+    assert!(response.ends_with("hello from the pod"), "{response}");
+}

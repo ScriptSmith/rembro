@@ -2,13 +2,25 @@
 
 use std::process::Command;
 
-use crate::util::{sh_quote, slug, split_words};
+use crate::util::{fnv64, sh_quote, slug, split_words};
 
 pub const FORMS: &str = "local, ssh:[USER@]HOST[:PORT], docker:CONTAINER, podman:CONTAINER, nerdctl:CONTAINER, \
-apple-container:CONTAINER, sbx:SANDBOX, k8s:[NAMESPACE/]POD[/CONTAINER], incus:INSTANCE, lxc:INSTANCE, wsl:DISTRO, \
-exec:COMMAND, or several of these joined with commas, such as ssh:bastion,ssh:box,docker:web";
+apple-container:CONTAINER, sbx:SANDBOX, k8s:[@CONTEXT/][NAMESPACE/][KIND/]NAME[/CONTAINER], incus:INSTANCE, \
+lxc:INSTANCE, wsl:DISTRO, exec:COMMAND, or several of these joined with commas, such as ssh:bastion,ssh:box,docker:web";
 
 const SCHEMES: &str = "ssh docker podman nerdctl apple-container sbx k8s kube kubectl incus lxc wsl exec";
+
+/// The kinds that kubectl exec picks a pod from, each with its other names.
+const KINDS: [&str; 8] = [
+    "pod pods po",
+    "deployment deployments deploy deployment.apps",
+    "statefulset statefulsets sts statefulset.apps",
+    "daemonset daemonsets ds daemonset.apps",
+    "replicaset replicasets rs replicaset.apps",
+    "replicationcontroller replicationcontrollers rc",
+    "job jobs job.batch",
+    "service services svc",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
@@ -17,11 +29,94 @@ pub enum Target {
     Container { engine: &'static str, name: String },
     AppleContainer { name: String },
     Sbx { name: String },
-    K8s { namespace: Option<String>, pod: String, container: Option<String> },
+    K8s(K8s),
     Incus { cli: &'static str, name: String },
     Wsl { distro: String },
     Exec { argv: Vec<String> },
     Chain(Vec<Target>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct K8s {
+    context: Option<String>,
+    namespace: Option<String>,
+    kind: Option<String>,
+    name: String,
+    container: Option<String>,
+}
+
+impl K8s {
+    /// Parses what follows `k8s:`. A context may have slashes in it, as the ARNs of EKS clusters
+    /// do, and then ends with two, which nothing after it can have.
+    fn parse(s: &str) -> Option<K8s> {
+        let (context, object) = match s.strip_prefix('@') {
+            Some(s) => s.rsplit_once("//").or_else(|| s.split_once('/')).map(|(context, o)| (Some(context), o))?,
+            None => (None, s),
+        };
+        let parts: Vec<&str> = object.split('/').collect();
+        let (namespace, kind, name, container) = match parts[..] {
+            [name] => (None, None, name, None),
+            [ns, kind, name] if kind_name(kind).is_some() => (Some(ns), Some(kind), name, None),
+            [ns, kind, name, c] if kind_name(kind).is_some() => (Some(ns), Some(kind), name, Some(c)),
+            [kind, name] if kind_name(kind).is_some() => (None, Some(kind), name, None),
+            [kind, name, c] if kind_name(kind).is_some() => (None, Some(kind), name, Some(c)),
+            [ns, name] => (Some(ns), None, name, None),
+            [ns, name, c] => (Some(ns), None, name, Some(c)),
+            _ => return None,
+        };
+        if context == Some("") || parts.contains(&"") {
+            return None;
+        }
+        let owned = |s: Option<&str>| s.map(String::from);
+        Some(K8s {
+            context: owned(context),
+            namespace: owned(namespace),
+            kind: owned(kind),
+            name: name.into(),
+            container: owned(container),
+        })
+    }
+
+    /// Names in Kubernetes have no `_` or `@`, so no two targets with a kind or a context get the
+    /// same slug. A pod without a context has the slug that it had before there were kinds.
+    fn slug(&self) -> String {
+        let kind = self.kind.as_deref().and_then(kind_name).unwrap_or("pod");
+        let (kind, separator) = if kind == "pod" && self.context.is_none() { (None, "-") } else { (Some(kind), "_") };
+        let parts = [self.namespace.as_deref(), kind, Some(&self.name), self.container.as_deref()];
+        let object = slug(&format!("k8s-{}", parts.into_iter().flatten().collect::<Vec<_>>().join(separator)));
+        match &self.context {
+            None => object,
+            Some(context) if slug(context) == *context => format!("{object}@{context}"),
+            Some(context) => format!("{object}@{}-{:08x}", slug(context), fnv64(context.as_bytes()) as u32),
+        }
+    }
+
+    fn command_line(&self, argv: &[String]) -> Vec<String> {
+        let mut line = vec!["kubectl".to_string()];
+        if let Some(context) = &self.context {
+            line.extend(["--context".into(), context.clone()]);
+        }
+        line.extend(["exec".into(), "-i".into()]);
+        if let Some(ns) = &self.namespace {
+            line.extend(["-n".into(), ns.clone()]);
+        }
+        line.push(match &self.kind {
+            Some(kind) => format!("{kind}/{}", self.name),
+            None => self.name.clone(),
+        });
+        if let Some(c) = &self.container {
+            line.extend(["-c".into(), c.clone()]);
+        }
+        line.push("--".into());
+        line.extend(argv.iter().cloned());
+        line
+    }
+}
+
+/// The full name of a kind in `KINDS`. kubectl also takes them capitalized, as in a manifest.
+fn kind_name(kind: &str) -> Option<&'static str> {
+    let names = KINDS.iter().find(|names| names.split(' ').any(|n| n.eq_ignore_ascii_case(kind)))?;
+    names.split(' ').next()
 }
 
 impl Target {
@@ -75,22 +170,13 @@ impl Target {
             "apple-container" => Target::AppleContainer { name: need("a container name")? },
             "sbx" => Target::Sbx { name: need("a sandbox name")? },
             "k8s" | "kube" | "kubectl" => {
-                let rest = need("a pod name")?;
-                let parts: Vec<&str> = rest.split('/').collect();
-                let (namespace, pod, container) = match parts.as_slice() {
-                    [pod] => (None, *pod, None),
-                    [ns, pod] => (Some(*ns), *pod, None),
-                    [ns, pod, c] => (Some(*ns), *pod, Some(*c)),
-                    _ => return Err(format!("expected k8s:[NAMESPACE/]POD[/CONTAINER], not {s:?}")),
-                };
-                if pod.is_empty() || namespace == Some("") || container == Some("") {
-                    return Err(format!("expected k8s:[NAMESPACE/]POD[/CONTAINER], not {s:?}"));
-                }
-                Target::K8s {
-                    namespace: namespace.map(String::from),
-                    pod: pod.to_string(),
-                    container: container.map(String::from),
-                }
+                let k8s = K8s::parse(&need("a pod name")?).ok_or_else(|| {
+                    format!(
+                        "expected k8s:[@CONTEXT/][NAMESPACE/][KIND/]NAME[/CONTAINER], with a KIND such as deploy, \
+                         sts or svc, not {s:?}"
+                    )
+                })?;
+                Target::K8s(k8s)
             }
             "incus" => Target::Incus { cli: "incus", name: need("an instance name")? },
             "lxc" => Target::Incus { cli: "lxc", name: need("an instance name")? },
@@ -123,11 +209,7 @@ impl Target {
             Target::Container { engine, name } => slug(&format!("{engine}-{name}")),
             Target::AppleContainer { name } => slug(&format!("apple-container-{name}")),
             Target::Sbx { name } => slug(&format!("sbx-{name}")),
-            Target::K8s { namespace, pod, container } => slug(&format!(
-                "k8s-{}{pod}{}",
-                namespace.as_ref().map(|n| format!("{n}-")).unwrap_or_default(),
-                container.as_ref().map(|c| format!("-{c}")).unwrap_or_default()
-            )),
+            Target::K8s(k8s) => k8s.slug(),
             Target::Incus { cli, name } => slug(&format!("{cli}-{name}")),
             Target::Wsl { distro } => slug(&format!("wsl-{distro}")),
             Target::Exec { argv } => slug(&format!("exec-{}", argv.join("-"))),
@@ -153,19 +235,7 @@ impl Target {
             Target::Container { engine, name } => words(&[engine, "exec", "-i", name]),
             Target::AppleContainer { name } => words(&["container", "exec", "-i", name]),
             Target::Sbx { name } => words(&["sbx", "exec", "-i", name]),
-            Target::K8s { namespace, pod, container } => {
-                let mut line = vec!["kubectl".to_string(), "exec".into(), "-i".into()];
-                if let Some(ns) = namespace {
-                    line.extend(["-n".into(), ns.clone()]);
-                }
-                line.push(pod.clone());
-                if let Some(c) = container {
-                    line.extend(["-c".into(), c.clone()]);
-                }
-                line.push("--".into());
-                line.extend(argv.iter().cloned());
-                line
-            }
+            Target::K8s(k8s) => k8s.command_line(argv),
             Target::Incus { cli, name } => words(&[cli, "exec", "--mode=non-interactive", name, "--"]),
             Target::Wsl { distro } => words(&["wsl.exe", "--distribution", distro, "--exec"]),
             Target::Exec { argv: prefix } => prefix.iter().chain(argv).cloned().collect(),
@@ -265,21 +335,82 @@ mod tests {
         assert!(Target::parse("container:web").is_err());
         assert_eq!(Target::parse("wsl:Ubuntu-24.04").unwrap(), Target::Wsl { distro: "Ubuntu-24.04".into() });
         assert_eq!(
-            Target::parse("k8s:shop/api/app").unwrap(),
-            Target::K8s { namespace: Some("shop".into()), pod: "api".into(), container: Some("app".into()) }
-        );
-        assert_eq!(
             Target::parse("exec:docker compose exec -T web").unwrap(),
             Target::Exec { argv: vec!["docker".into(), "compose".into(), "exec".into(), "-T".into(), "web".into()] }
         );
         assert!(Target::parse("qut").is_err());
         assert!(Target::parse("docker:").is_err());
         assert!(Target::parse("wsl:").is_err());
-        assert!(Target::parse("k8s:a/b/c/d").is_err());
         assert_eq!(Target::parse("ssh:me@[::1]:22").unwrap(), Target::Ssh { dest: "me@::1".into(), port: Some(22) });
         assert_eq!(Target::parse("ssh:[fe80::1]").unwrap(), Target::Ssh { dest: "fe80::1".into(), port: None });
         assert!(Target::parse("exec:ssh box").is_err());
         assert!(Target::parse("exec:/usr/bin/ssh -p 22 box").is_err());
+    }
+
+    /// The arguments of kubectl for a k8s target, up to the command to run.
+    fn kubectl(target: &str) -> Result<String, String> {
+        let line = Target::parse(target)?.command_line(&["sh".to_string()]);
+        let line = line.join(" ");
+        Ok(line.strip_prefix("kubectl ").unwrap().strip_suffix(" -- sh").unwrap().to_string())
+    }
+
+    #[test]
+    fn k8s() {
+        let args = |target: &str| kubectl(target).unwrap();
+        assert_eq!(args("k8s:api"), "exec -i api");
+        assert_eq!(args("kube:shop/api"), "exec -i -n shop api");
+        assert_eq!(args("k8s:shop/api/app"), "exec -i -n shop api -c app");
+        assert_eq!(args("k8s:deploy/api"), "exec -i deploy/api");
+        assert_eq!(args("k8s:deploy/api/app"), "exec -i deploy/api -c app");
+        assert_eq!(args("k8s:shop/deploy/api"), "exec -i -n shop deploy/api");
+        assert_eq!(args("k8s://shop/deploy/api/app"), "exec -i -n shop deploy/api -c app");
+        assert_eq!(args("k8s:shop/deployment.apps/api"), "exec -i -n shop deployment.apps/api");
+        assert_eq!(args("k8s:shop/StatefulSet/db"), "exec -i -n shop StatefulSet/db");
+        for kind in "pod po deployment sts statefulsets ds daemonset rs replicaset rc job jobs svc service".split(' ') {
+            assert_eq!(args(&format!("k8s:shop/{kind}/api")), format!("exec -i -n shop {kind}/api"));
+        }
+        // Namespaces, pods and deployments that are called what a kind is.
+        assert_eq!(args("k8s:deploy"), "exec -i deploy");
+        assert_eq!(args("k8s:service/web"), "exec -i service/web");
+        assert_eq!(args("k8s:service/pod/web"), "exec -i -n service pod/web");
+        assert_eq!(args("k8s:service/deploy/web"), "exec -i -n service deploy/web");
+        assert_eq!(args("k8s:service/web/app"), "exec -i service/web -c app");
+        assert_eq!(args("k8s:service/pod/web/app"), "exec -i -n service pod/web -c app");
+        assert_eq!(args("k8s:pod/deploy"), "exec -i pod/deploy");
+        assert_eq!(args("k8s:shop/pod/deploy/app"), "exec -i -n shop pod/deploy -c app");
+        assert_eq!(args("k8s:deploy/service"), "exec -i deploy/service");
+        assert_eq!(args("k8s:shop/deploy/service/app"), "exec -i -n shop deploy/service -c app");
+        assert_eq!(args("k8s:deploy/deploy/deploy/deploy"), "exec -i -n deploy deploy/deploy -c deploy");
+        for bad in ["k8s:", "k8s:a/b/c/d", "k8s:deploy/a/b/c", "k8s:a/deploy/b/c/d", "k8s:/a", "k8s:a/", "k8s:a//b"] {
+            assert!(kubectl(bad).is_err(), "{bad}");
+        }
+        for bad in ["k8s:deploy/", "k8s:shop/deploy/", "k8s:deploy/api/", "k8s:/deploy/api"] {
+            assert!(kubectl(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn k8s_contexts() {
+        let args = |target: &str| kubectl(target).unwrap();
+        assert_eq!(args("k8s:@prod/api"), "--context prod exec -i api");
+        assert_eq!(args("k8s://@prod/shop/api"), "--context prod exec -i -n shop api");
+        assert_eq!(args("k8s:@prod/shop/deploy/api/app"), "--context prod exec -i -n shop deploy/api -c app");
+        assert_eq!(args("k8s:@prod/deploy/api"), "--context prod exec -i deploy/api");
+        assert_eq!(args("k8s:@prod//deploy/api"), "--context prod exec -i deploy/api");
+        assert_eq!(args("k8s:@me@prod/shop/api"), "--context me@prod exec -i -n shop api");
+        let eks = "arn:aws:eks:us-east-1:123:cluster/prod";
+        assert_eq!(args(&format!("k8s:@{eks}//api")), format!("--context {eks} exec -i api"));
+        assert_eq!(args(&format!("k8s:@{eks}//shop/svc/api")), format!("--context {eks} exec -i -n shop svc/api"));
+        let openshift = "shop/api-example-com:6443/system:admin";
+        assert_eq!(args(&format!("k8s:@{openshift}//shop/api")), format!("--context {openshift} exec -i -n shop api"));
+        assert_eq!(args("k8s:@a//b///api"), "--context a//b/ exec -i api");
+        for bad in ["k8s:@prod", "k8s:@prod/", "k8s:@prod//", "k8s:@/api", "k8s:@//api", "k8s:@", "k8s:@a//b/"] {
+            assert!(kubectl(bad).is_err(), "{bad}");
+        }
+        let chain = Target::parse(&format!("ssh:box,k8s:@{eks}//shop/api,docker:web")).unwrap();
+        let Target::Chain(hops) = chain else { panic!("{chain:?}") };
+        assert_eq!(hops.len(), 3);
+        assert_eq!(hops[1], Target::parse(&format!("k8s:@{eks}//shop/api")).unwrap());
     }
 
     #[test]
@@ -352,5 +483,29 @@ mod tests {
         assert_eq!(Target::parse("k8s:shop/api").unwrap().slug(), "k8s-shop-api");
         assert_eq!(Target::parse("apple-container:web").unwrap().slug(), "apple-container-web");
         assert_eq!(Target::parse("ssh:bastion,ssh:box,docker:web").unwrap().slug(), "ssh-bastion_ssh-box_docker-web");
+    }
+
+    #[test]
+    fn k8s_slugs() {
+        let slug = |target: &str| Target::parse(target).unwrap().slug();
+        assert_eq!(slug("k8s:api"), "k8s-api");
+        assert_eq!(slug("k8s:shop/api/app"), "k8s-shop-api-app");
+        // A pod that now needs pod/ in front keeps its profiles.
+        assert_eq!(slug("k8s:shop/pod/deploy/app"), "k8s-shop-deploy-app");
+        assert_eq!(slug("k8s:service/pod/web"), "k8s-service-web");
+        assert_eq!(slug("k8s:shop/deploy/api"), "k8s-shop_deployment_api");
+        assert_eq!(slug("k8s:shop/deployments/api"), slug("k8s:shop/deploy/api"));
+        assert_eq!(slug("k8s:svc/api/app"), "k8s-service_api_app");
+        assert_eq!(slug("k8s:@prod/shop/api"), "k8s-shop_pod_api@prod");
+        assert_eq!(slug("k8s:@me@prod/deploy/api"), "k8s-deployment_api@me@prod");
+        let eks = slug("k8s:@arn:aws:eks:us-east-1:123:cluster/prod//api");
+        assert!(eks.starts_with("k8s-pod_api@arn-aws-eks-us-east-1-123-cluster-prod-"), "{eks}");
+        let same_letters =
+            ["k8s:@a/b//api", "k8s:@a:b//api", "k8s:@a-b/api", "k8s:@a/b/api", "k8s:@a-b-/api", "k8s:a/b/api"];
+        for (i, a) in same_letters.iter().enumerate() {
+            for b in &same_letters[..i] {
+                assert_ne!(slug(a), slug(b), "{a} {b}");
+            }
+        }
     }
 }
