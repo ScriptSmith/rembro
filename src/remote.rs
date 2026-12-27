@@ -293,7 +293,7 @@ pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Resu
     if !opts.no_audio
         && let Some(server) = pulse::Server::from_env()
     {
-        s.forward(PULSE_ID, Endpoint::Pulse(server, opts.microphone));
+        s.forward(PULSE_ID, Endpoint::Pulse { server, microphone: opts.microphone, label: s.label.clone() });
         let target_sock = format!("{dir}/pulse.sock");
         s.call::<u16>(&Call::Listen { id: PULSE_ID, addr: Addr::Unix { path: target_sock.clone() } })?;
         g.env.push(("PULSE_SERVER".into(), format!("unix:{target_sock}")));

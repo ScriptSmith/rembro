@@ -50,8 +50,13 @@ pub enum Endpoint {
     Unix(PathBuf),
     /// The X server, for clients that present this cookie.
     X11(x11::Display, Option<Vec<u8>>),
-    /// The sound server, for playing sound and, if the flag is set, recording it.
-    Pulse(pulse::Server, bool),
+    /// The sound server, for programs in the target with this label to play sound, and with
+    /// `microphone` to record it.
+    Pulse {
+        server: pulse::Server,
+        microphone: bool,
+        label: String,
+    },
     /// An HTTP server that clients reach at `target_port` in the target. Firefox's debugging
     /// server refuses a Host header that names any port but its own, so the port in each
     /// request's Host is changed from `target_port` to `addr`'s.
@@ -145,7 +150,7 @@ impl Handler for HostHandler {
             #[cfg(not(unix))]
             Some(Endpoint::Unix(p)) => Err(format!("refused: cannot connect to {} here", p.display())),
             Some(Endpoint::X11(d, cookie)) => d.gate(cookie.clone()),
-            Some(Endpoint::Pulse(server, microphone)) => server.gate(*microphone),
+            Some(Endpoint::Pulse { server, microphone, label }) => server.gate(*microphone, label),
             Some(Endpoint::Http { addr, target_port }) => http_gate(*addr, *target_port),
             Some(Endpoint::Pending(why)) => Err(format!("refused: {why}")),
             None => Err("other: not permitted".into()),

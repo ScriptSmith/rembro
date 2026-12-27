@@ -30,11 +30,17 @@ const MAX_COMMAND: usize = 1 << 20;
 const MAX_SEEK_MODE: u32 = 3;
 /// The part of the version in AUTH that is not flags, which offer shared memory.
 const VERSION: u32 = 0xffff;
+/// The version from which clients and streams have properties, which came with PulseAudio 0.9.11.
+const PROPERTIES_VERSION: u32 = 13;
+/// The name of the program, by which sound servers remember the volume of its streams.
+const NAME: &[u8] = b"application.name";
 /// The first of the tags that rembro gives to requests for a stream. libpulse counts up from 0.
 const OUR_TAGS: u32 = 0xe000_0000;
 const MAX_ASKED: usize = 1024;
 const ACCESS_DENIED: u32 = 1;
 const NO_ENTITY: u32 = 5;
+/// The mode of an update that takes away the properties that are not in it.
+const REPLACE_ALL: u32 = 0;
 /// The length of a cookie.
 pub const COOKIE: usize = 256;
 
@@ -82,18 +88,19 @@ const SET_SOURCE_OUTPUT_VOLUME: u32 = 98;
 const SET_SOURCE_OUTPUT_MUTE: u32 = 99;
 
 /// The properties that programs may give themselves, their streams and their sound formats: those
-/// that describe them. Others do things. PulseAudio loads the module that `filter.apply` names,
-/// and PipeWire writes a stream's sound to the file in `debug.wav-path` and loads the plugins in
-/// `audioconvert.filter-graph`.
-const PROPERTIES: [&str; 48] = [
+/// that only describe them. Others do things. PulseAudio loads the module that `filter.apply`
+/// names, and PipeWire writes a stream's sound to the file in `debug.wav-path` and loads the
+/// plugins in `audioconvert.filter-graph`.
+///
+/// Some describe the program, but affect the programs here. PulseAudio mutes music while a stream
+/// with the `media.role` of a phone plays, and takes a role from the .desktop file here that
+/// `application.process.binary` names. Sound servers remember a stream's volume by its role or
+/// `application.id`. WirePlumber looks for the process in `application.process.id` on this machine.
+const PROPERTIES: [&str; 43] = [
     "application.icon",
     "application.icon_name",
-    "application.id",
     "application.language",
-    "application.name",
-    "application.process.binary",
     "application.process.host",
-    "application.process.id",
     "application.process.machine_id",
     "application.process.session_id",
     "application.process.user",
@@ -116,7 +123,6 @@ const PROPERTIES: [&str; 48] = [
     "media.icon_name",
     "media.language",
     "media.name",
-    "media.role",
     "media.software",
     "media.title",
     "window.desktop",
@@ -179,12 +185,13 @@ impl Server {
     }
 
     /// A connection for the mux that lets a program in the target play sound, and with
-    /// `microphone` record it, but do nothing else to the sound server.
-    pub fn gate(&self, microphone: bool) -> Result<Sock, String> {
+    /// `microphone` record it, but do nothing else to the sound server. `label` is the target's.
+    pub fn gate(&self, microphone: bool, label: &str) -> Result<Sock, String> {
         let server = self.connect()?;
         let (outer, client) = Sock::pair().map_err(|e| format!("other: {e}"))?;
+        let label = format!("[{label}]");
         thread::spawn(move || {
-            let _ = relay(client, server, microphone);
+            let _ = relay(client, server, microphone, label);
         });
         Ok(outer)
     }
@@ -203,7 +210,7 @@ fn cookie() -> Option<Vec<u8>> {
 }
 
 /// Joins a client to the sound server until both have closed, or one of them breaks the protocol.
-fn relay(mut client: Sock, server: Sock, microphone: bool) -> io::Result<()> {
+fn relay(mut client: Sock, server: Sock, microphone: bool, label: String) -> io::Result<()> {
     let streams = Arc::new(Mutex::new(Streams::default()));
     let replies = Replies { streams: streams.clone(), buf: Vec::new(), rest: 0, refusals: Vec::new() };
     // The lock covers a whole write, so that a refusal can't land inside one.
@@ -226,8 +233,7 @@ fn relay(mut client: Sock, server: Sock, microphone: bool) -> io::Result<()> {
             }
         }
     });
-    let mut requests =
-        Requests { microphone, cookie: cookie(), streams, buf: Vec::new(), sound: 0, wants_microphone: false };
+    let mut requests = Requests::new(microphone, cookie(), label, streams);
     let result = pump(&mut client, |data| {
         let (mut out, mut refusals) = (Vec::with_capacity(data.len()), Vec::new());
         let checked = requests.take(data, &mut out, &mut refusals);
@@ -345,6 +351,13 @@ struct Requests {
     microphone: bool,
     /// Sent in place of the client's own, if there is one.
     cookie: Option<Vec<u8>>,
+    /// Goes before the names of programs, so that the sound server doesn't take them for programs
+    /// here that have the same name.
+    label: String,
+    /// The client's name, with the label.
+    name: String,
+    /// Whether the client has sent its version, which must come first.
+    greeted: bool,
     streams: Arc<Mutex<Streams>>,
     /// The header, and in a frame with a command the rest too, as far as it has arrived.
     buf: Vec<u8>,
@@ -354,6 +367,21 @@ struct Requests {
 }
 
 impl Requests {
+    fn new(microphone: bool, cookie: Option<Vec<u8>>, label: String, streams: Arc<Mutex<Streams>>) -> Requests {
+        let name = label.clone();
+        Requests {
+            microphone,
+            cookie,
+            label,
+            name,
+            greeted: false,
+            streams,
+            buf: Vec::new(),
+            sound: 0,
+            wants_microphone: false,
+        }
+    }
+
     /// Takes bytes from the client, and adds what the server should get to `server` and the
     /// answers to refused commands to `refusals`.
     fn take(&mut self, mut data: &[u8], server: &mut Vec<u8>, refusals: &mut Vec<u8>) -> io::Result<()> {
@@ -391,6 +419,9 @@ impl Requests {
 
     fn command(&mut self, mut args: Values, server: &mut Vec<u8>, refusals: &mut Vec<u8>) -> io::Result<()> {
         let (command, mut tag) = (args.number()?, args.number()?);
+        if command != AUTH && !self.greeted {
+            return Err(malformed());
+        }
         let mut streams = self.streams.lock().unwrap();
         let rule = match rule(command) {
             Some((Kind::Record, _)) if !self.microphone => {
@@ -424,14 +455,40 @@ impl Requests {
         }
         let mut out = numbers(&[command, tag]);
         if command == AUTH {
-            out.extend(numbers(&[args.number()? & VERSION]));
+            let version = args.number()? & VERSION;
+            if version < PROPERTIES_VERSION {
+                return Err(malformed());
+            }
+            self.greeted = true;
+            out.extend(numbers(&[version]));
             let theirs = args.blob()?;
             let cookie = self.cookie.as_deref().unwrap_or(theirs);
             out.push(b'x');
             out.extend_from_slice(&(cookie.len() as u32).to_be_bytes());
             out.extend_from_slice(cookie);
         }
-        args.copy(&mut out)?;
+        // How a list of properties changes those that are there.
+        let mode = match command {
+            UPDATE_CLIENT_PROPLIST => Values(args.0).number()?,
+            UPDATE_PLAYBACK_STREAM_PROPLIST | UPDATE_RECORD_STREAM_PROPLIST => {
+                let mut args = Values(args.0);
+                (args.number()?, args.number()?).1
+            }
+            _ => REPLACE_ALL,
+        };
+        let of_client = matches!(command, SET_CLIENT_NAME | UPDATE_CLIENT_PROPLIST);
+        args.copy(&mut out, &mut |name| {
+            let name = match name {
+                Some(name) => format!("{} {}", self.label, name),
+                // Without a name, the server would go by a property that the client chooses.
+                None if mode == REPLACE_ALL => self.name.clone(),
+                None => return None,
+            };
+            if of_client {
+                self.name.clone_from(&name);
+            }
+            Some(name)
+        })?;
         server.extend(frame(&out));
         Ok(())
     }
@@ -540,6 +597,19 @@ fn frame(command: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Adds a property to a list.
+fn property(name: &[u8], value: &str, out: &mut Vec<u8>) {
+    let length = value.len() as u32 + 1;
+    out.push(b't');
+    out.extend_from_slice(name);
+    out.push(0);
+    out.extend(numbers(&[length]));
+    out.push(b'x');
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(value.as_bytes());
+    out.push(0);
+}
+
 fn numbers(values: &[u32]) -> Vec<u8> {
     let mut out = Vec::new();
     for v in values {
@@ -582,14 +652,27 @@ impl<'a> Values<'a> {
     }
 
     /// Copies the values that are left to `out`, without the properties that programs may not set.
-    fn copy(mut self, out: &mut Vec<u8>) -> io::Result<()> {
+    /// `rename` gets the program's name in each list of properties of a client or stream, and
+    /// returns the one to put there.
+    fn copy(mut self, out: &mut Vec<u8>, rename: &mut impl FnMut(Option<&str>) -> Option<String>) -> io::Result<()> {
+        let mut format = false;
         while let Some(&tag) = self.0.first() {
             let before = self.0;
             let count = before.get(1).map_or(0, |&n| n as usize);
             let more = match tag {
                 b'P' => {
-                    self.properties(out)?;
+                    let name = self.properties(out)?;
+                    if !std::mem::take(&mut format)
+                        && let Some(name) = rename(name.as_deref())
+                    {
+                        property(NAME, &name, out);
+                    }
+                    out.push(b'N');
                     continue;
+                }
+                b'f' => {
+                    format = true;
+                    1
                 }
                 b't' => {
                     self.string()?;
@@ -599,9 +682,8 @@ impl<'a> Values<'a> {
                     self.blob()?;
                     0
                 }
-                // A null string, the booleans, and a sound format, which goes on with an encoding
-                // and properties.
-                b'N' | b'0' | b'1' | b'f' => 1,
+                // A null string and the booleans.
+                b'N' | b'0' | b'1' => 1,
                 b'B' => 2,
                 b'L' | b'V' => 5,
                 b'a' => 7,
@@ -625,20 +707,24 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// Copies a list of properties: each is a name, the length of its value, and the value, and a
-    /// null string ends them.
-    fn properties(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
+    /// Copies a list of properties, but for its end and the program's name, which it returns. Each
+    /// is a name, the length of its value, and the value, and a null string ends them.
+    fn properties(&mut self, out: &mut Vec<u8>) -> io::Result<Option<String>> {
         out.extend_from_slice(self.bytes(1)?);
+        let mut program = None;
         loop {
             let before = self.0;
-            let Some(name) = self.string()? else {
-                out.push(b'N');
-                return Ok(());
-            };
-            if self.number()? as usize != self.blob()?.len() {
+            let Some(name) = self.string()? else { return Ok(program) };
+            let length = self.number()?;
+            let value = self.blob()?;
+            if length as usize != value.len() {
                 return Err(malformed());
             }
-            if PROPERTIES.iter().any(|p| p.as_bytes() == name) {
+            if name == NAME {
+                // The server ignores a value that is not a string.
+                let value = value.split(|&b| b == 0).next().unwrap_or_default();
+                program = Some(String::from_utf8_lossy(value).into_owned());
+            } else if PROPERTIES.iter().any(|p| p.as_bytes() == name) {
                 out.extend_from_slice(&before[..before.len() - self.0.len()]);
             }
         }
@@ -658,17 +744,9 @@ mod tests {
     impl Gate {
         fn new(microphone: bool) -> Gate {
             let streams = Arc::new(Mutex::new(Streams::default()));
-            Gate {
-                requests: Requests {
-                    microphone,
-                    cookie: None,
-                    streams: streams.clone(),
-                    buf: Vec::new(),
-                    sound: 0,
-                    wants_microphone: false,
-                },
-                replies: Replies { streams, buf: Vec::new(), rest: 0, refusals: Vec::new() },
-            }
+            let mut requests = Requests::new(microphone, None, "[web]".into(), streams.clone());
+            requests.greeted = true;
+            Gate { requests, replies: Replies { streams, buf: Vec::new(), rest: 0, refusals: Vec::new() } }
         }
 
         /// What reaches the server, and what the client gets back at once.
@@ -746,25 +824,24 @@ mod tests {
         message(AUTH, 0, &[numbers(&[version]), cookie].concat())
     }
 
-    /// The arguments with which paplay 17 asks for a stream, with these properties, for the
-    /// stream and in a sound format, which it doesn't send itself.
-    fn playback(list: &[(&str, &str)]) -> Vec<u8> {
+    /// The arguments with which paplay 17 asks for a stream with these properties, and a sound
+    /// format with some, which it doesn't send itself.
+    fn playback(list: &[(&str, &str)], format: &[(&str, &str)]) -> Vec<u8> {
         let mut out = b"a\x03\x02\0\0\xbb\x80m\x02\x01\x02L\xff\xff\xff\xffNL\xff\xff\xff\xff0".to_vec();
         out.extend(b"L\xff\xff\xff\xffL\xff\xff\xff\xffL\xff\xff\xff\xffL\0\0\0\0v\x02\0\x01\0\0\0\x01\0\0");
         out.extend(b"000000000");
         out.extend(properties(list));
         out.extend(b"0000000B\x01fB\x01");
-        out.extend(properties(list));
+        out.extend(properties(format));
         out
     }
 
-    /// What paplay sends to play a file.
-    fn session() -> Vec<u8> {
-        let name = properties(&[("application.name", "paplay"), ("media.name", "tone.wav")]);
+    /// What paplay sends to play a file, with these properties for itself and for its stream.
+    fn session(version: u32, tag: u32, client: &[(&str, &str)], stream: &[(&str, &str)]) -> Vec<u8> {
         [
-            auth(0xc000_0023),
-            message(SET_CLIENT_NAME, 1, &name),
-            message(CREATE_PLAYBACK_STREAM, 2, &playback(&[("media.name", "tone.wav")])),
+            auth(version),
+            message(SET_CLIENT_NAME, 1, &properties(client)),
+            message(CREATE_PLAYBACK_STREAM, tag, &playback(stream, &[("format.rate", "48000")])),
             sound(0, 0, &[1; 5000]),
             message(DRAIN_PLAYBACK_STREAM, 3, &numbers(&[0])),
             message(DELETE_PLAYBACK_STREAM, 4, &numbers(&[0])),
@@ -774,15 +851,12 @@ mod tests {
 
     #[test]
     fn playback_passes() {
-        let sent = session();
-        let mut expected = sent.clone();
-        // Without the flags that offer shared memory, and with rembro's tag on the new stream.
-        let version = HEADER + 11;
-        assert_eq!(expected[version..version + 4], [0xc0, 0, 0, 0x23]);
-        expected[version] = 0;
-        let request = message(CREATE_PLAYBACK_STREAM, 2, &[]);
-        let at = expected.windows(10).position(|w| *w == request[HEADER..]).unwrap();
-        expected[at + 6..at + 10].copy_from_slice(&OUR_TAGS.to_be_bytes());
+        let file = ("media.name", "tone.wav");
+        let sent = session(0xc000_0023, 2, &[("application.name", "paplay"), file], &[file]);
+        // Without the flags that offer shared memory, with rembro's tag on the new stream, and with
+        // the target's label in the names.
+        let named = [file, ("application.name", "[web] paplay")];
+        let expected = session(0x23, OUR_TAGS, &named, &named);
         for size in [1, 7, 21, 4096, sent.len()] {
             let mut gate = Gate::new(false);
             let mut server = Vec::new();
@@ -825,7 +899,7 @@ mod tests {
                 let args = match rule(*command) {
                     Some((Kind::Record, Rule::Own)) => numbers(&[50]),
                     _ if *command == AUTH => auth(40)[HEADER + 10..].to_vec(),
-                    _ => numbers(&[40]),
+                    _ => numbers(&[40, 40]),
                 };
                 let (server, refusal) = gate.send(&message(*command, 8, &args)).unwrap();
                 assert_eq!(server.is_empty(), !refusal.is_empty());
@@ -844,7 +918,7 @@ mod tests {
     #[test]
     fn only_recording_asks_for_the_microphone() {
         let mut gate = Gate::new(false);
-        gate.send(&session()).unwrap();
+        gate.send(&session(35, 2, &[], &[])).unwrap();
         gate.send(&message(GET_SOURCE_INFO_LIST, 5, &[])).unwrap();
         assert!(!gate.requests.wants_microphone);
         gate.send(&message(CREATE_RECORD_STREAM, 6, &[])).unwrap();
@@ -901,7 +975,8 @@ mod tests {
 
     #[test]
     fn properties_that_do_things_are_dropped() {
-        let kept = [("media.name", "tone"), ("media.role", "music")];
+        let kept = [("media.name", "tone"), ("media.title", "Tone")];
+        let named = [kept[0], kept[1], ("application.name", "[web]")];
         let all = [
             ("filter.apply", "ladspa-sink"),
             kept[0],
@@ -909,24 +984,69 @@ mod tests {
             ("debug.wav-path", "/home/me/.profile"),
             ("audioconvert.filter-graph.0", "{}"),
             ("media.class", "Audio/Source"),
+            ("media.role", "phone"),
+            ("application.id", "org.mozilla.firefox"),
+            ("application.process.binary", "ekiga"),
+            ("application.process.id", "1234"),
             kept[1],
             ("remote.name", "x"),
             ("media.name.x", ""),
         ];
         let mode = numbers(&[2]);
-        for (command, args) in [
-            (CREATE_PLAYBACK_STREAM, playback as fn(&[(&str, &str)]) -> Vec<u8>),
-            (CREATE_RECORD_STREAM, playback),
-            (SET_CLIENT_NAME, properties),
-        ] {
-            let mut gate = Gate::new(true);
-            let (server, _) = gate.send(&message(command, 1, &args(&all))).unwrap();
-            assert_eq!(server, message(command, sent_tag(&server), &args(&kept)));
+        for command in [CREATE_PLAYBACK_STREAM, CREATE_RECORD_STREAM] {
+            let (server, _) = Gate::new(true).send(&message(command, 1, &playback(&all, &all))).unwrap();
+            assert_eq!(server, message(command, sent_tag(&server), &playback(&named, &kept)));
         }
+        let (server, _) = Gate::new(true).send(&message(SET_CLIENT_NAME, 1, &properties(&all))).unwrap();
+        assert_eq!(server, message(SET_CLIENT_NAME, 1, &properties(&named)));
         for command in [UPDATE_CLIENT_PROPLIST, UPDATE_PLAYBACK_STREAM_PROPLIST, UPDATE_RECORD_STREAM_PROPLIST] {
-            let args = |list| [mode.clone(), properties(list)].concat();
+            let channel = if command == UPDATE_CLIENT_PROPLIST { vec![] } else { numbers(&[0]) };
+            let args = |list| [channel.clone(), mode.clone(), properties(list)].concat();
             let (server, _) = Gate::new(true).send(&message(command, 1, &args(&all))).unwrap();
             assert_eq!(server, message(command, 1, &args(&kept)));
+        }
+    }
+
+    #[test]
+    fn names_have_the_label() {
+        let mut gate = Gate::new(false);
+        let mut sends = |command, before: &[u32], list: &[u8]| {
+            let (server, _) = gate.send(&message(command, 1, &[&numbers(before), list].concat())).unwrap();
+            server[HEADER + 10 + before.len() * 5..].to_vec()
+        };
+        let name = |name| properties(&[("application.name", name)]);
+        // A client that has given no name, and one that has.
+        assert_eq!(sends(CREATE_PLAYBACK_STREAM, &[], &properties(&[])), name("[web]"));
+        assert_eq!(sends(SET_CLIENT_NAME, &[], &name("Firefox")), name("[web] Firefox"));
+        assert_eq!(sends(CREATE_PLAYBACK_STREAM, &[], &properties(&[])), name("[web] Firefox"));
+        assert_eq!(sends(CREATE_PLAYBACK_STREAM, &[], &name("mpv")), name("[web] mpv"));
+        // An update that takes away the other properties, and those that leave them.
+        assert_eq!(sends(UPDATE_PLAYBACK_STREAM_PROPLIST, &[0, REPLACE_ALL], &properties(&[])), name("[web] Firefox"));
+        for mode in [1, 2] {
+            assert_eq!(sends(UPDATE_PLAYBACK_STREAM_PROPLIST, &[0, mode], &properties(&[])), properties(&[]));
+            assert_eq!(sends(UPDATE_PLAYBACK_STREAM_PROPLIST, &[0, mode], &name("mpv")), name("[web] mpv"));
+        }
+        assert_eq!(sends(UPDATE_CLIENT_PROPLIST, &[2], &name("Nightly")), name("[web] Nightly"));
+        assert_eq!(sends(CREATE_PLAYBACK_STREAM, &[], &properties(&[])), name("[web] Nightly"));
+        // Values that are no strings, which the server would ignore.
+        for (value, expected) in
+            [(&b"a"[..], "[web] a"), (b"a\0b\0", "[web] a"), (b"\xff\0", "[web] \u{fffd}"), (b"", "[web] ")]
+        {
+            let length = value.len() as u32;
+            let list = [b"Ptapplication.name\0", &numbers(&[length])[..], b"x", &length.to_be_bytes(), value, b"N"];
+            assert_eq!(sends(CREATE_PLAYBACK_STREAM, &[], &list.concat()), name(expected));
+        }
+    }
+
+    #[test]
+    fn clients_say_first_that_they_know_properties() {
+        let client = message(SET_CLIENT_NAME, 1, &properties(&[]));
+        for (first, passes) in [(auth(13), true), (auth(0xc000_0023), true), (auth(12), false), (client.clone(), false)]
+        {
+            let mut gate = Gate::new(false);
+            gate.requests.greeted = false;
+            assert_eq!(gate.send(&first).is_ok(), passes);
+            assert_eq!(gate.send(&client).is_ok(), passes);
         }
     }
 
@@ -993,7 +1113,7 @@ mod tests {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (state >> 8) as usize % below
         };
-        let sent = session();
+        let sent = session(35, 2, &[("application.name", "paplay")], &[("media.name", "tone.wav")]);
         for _ in 0..20_000 {
             let mut data = sent.clone();
             for _ in 0..random(4) + 1 {

@@ -49,13 +49,20 @@ This needs waypipe 0.9.2 or later on this machine and a compositor that has the 
 
 For `--remote` and `rembro run`, rembro forwards this machine's sound server to the target. Programs there can play sound, but can't record it unless you pass `--microphone`. `--no-audio` forwards no sound at all.
 
-rembro reads the PulseAudio protocol on its way through, and passes on only the commands that it knows playback needs. It answers any other command with "access denied". With `--microphone` it also passes on those that recording needs. With or without the flag, the target can't load modules into the sound server, which could write files or open ports here, and can't change the volume of this machine's outputs, its default devices, or other programs' sound. Programs can set the volume of their own streams, which also moves the output's volume where PulseAudio's `flat-volumes` setting is on (it is off by default).
+rembro reads the PulseAudio protocol on its way through, and passes on only the commands that it knows playback needs. It answers any other command with "access denied". With `--microphone` it also passes on those that recording needs. With or without the flag, the target can't load modules into the sound server, which could write files or open ports here, and can't change the volume of this machine's outputs or its default devices, or act on other programs' streams. Programs can set the volume of their own streams, which also moves the output's volume where PulseAudio's `flat-volumes` setting is on (it is off by default). On an output that is set up to take encoded sound, such as AC-3 over HDMI, a program in the target that plays it has the output to itself, at full volume, until it stops.
 
 `--microphone` lets programs in the target record from every source that the sound server has. Those include the monitor of each output, which carries whatever this machine plays. Without the flag, programs find no sources, so a browser in the target reports that there is no microphone. rembro prints a message the first time a program tries to record anyway.
 
 Some things about this machine still reach a target that can only play sound: the names and settings of its outputs, the names of the default output and input, notice that something in the sound server has changed (such as another program starting to play), and the user name and host name under which the sound server runs. The sound server's cookie stays here.
 
-Programs can describe their streams with properties such as a title or a role. rembro removes the properties that it doesn't know, because some of them make the sound server act: PipeWire writes a stream's sound to the file that `debug.wav-path` names, and PulseAudio loads the filter module that `filter.apply` names.
+Programs describe themselves and their streams with properties such as a name and a title. rembro puts the target's name in front of a program's name, as in `[docker:web] Firefox`, which is also what volume controls show. Sound servers remember the volume of a program's streams by that name, and whether they are muted, so a program in the target could otherwise mute a program here by taking its name.
+
+rembro removes the properties that it doesn't know, and those by which a program in the target could affect this machine:
+
+- PipeWire writes a stream's sound to the file that `debug.wav-path` names, and PulseAudio loads the filter module that `filter.apply` names.
+- PulseAudio mutes music while a stream whose `media.role` is a phone's plays. It also looks for a role in the `.desktop` file of the program that `application.process.binary` names.
+- Sound servers remember volumes by role and by `application.id` too.
+- WirePlumber looks for the process with the number in `application.process.id` on this machine.
 
 ## Trusting the target's CA certificates
 

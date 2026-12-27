@@ -59,7 +59,7 @@ When the target has no usable `XDG_RUNTIME_DIR`, rembro sets it to the session's
 
 Sound from the target plays here through this machine's PulseAudio server, or PipeWire's PulseAudio server, when one is running. rembro forwards it (the first server in `$PULSE_SERVER`, which may be a `unix:` socket or a `tcp:` address, or else `$XDG_RUNTIME_DIR/pulse/native`) to a socket in the session's directory in the target, and sets `PULSE_SERVER` for the program. `--no-audio` turns this off.
 
-rembro follows the PulseAudio protocol in both directions, and refuses the commands that playback doesn't need, or with `--microphone`, that playback and recording don't need. [Security](security.md#sound) describes what that leaves the target. It passes sound on as it arrives, without waiting for the whole of a frame. It also turns off the protocol's shared memory, which can't work between two machines, and sends this machine's cookie to the sound server itself. `PULSE_COOKIE` in the target names a file of zeros, so that programs there don't create a cookie in the home directory.
+rembro follows the PulseAudio protocol in both directions, and refuses the commands that playback doesn't need, or with `--microphone`, that playback and recording don't need. [Security](security.md#sound) describes what that leaves the target. It passes sound on as it arrives, without waiting for the whole of a frame. It also turns off the protocol's shared memory, which can't work between two machines, and sends this machine's cookie to the sound server itself. `PULSE_COOKIE` in the target names a file of zeros, so that programs there don't create a cookie in the home directory. Programs need version 13 of the protocol or later, which PulseAudio 0.9.11 introduced in 2008.
 
 ## Lifecycle
 

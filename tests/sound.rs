@@ -127,8 +127,15 @@ fn the_target_plays_and_does_not_record() {
     let session = session(&sandbox, &server, &[]);
     let mut s = connect(&session);
     assert_eq!(ask(&mut s, GET_SINK_INFO_LIST, 1, &[]), numbers(&[REPLY, 1]));
-    let properties = b"Ptmedia.name\0L\0\0\0\x02x\0\0\0\x02a\0tdebug.wav-path\0L\0\0\0\x03x\0\0\0\x03/x\0N";
-    assert_eq!(ask(&mut s, CREATE_PLAYBACK_STREAM, 2, properties), numbers(&[REPLY, 2, 0, 77, 4096]));
+    let property = |name: &str, value: &str| {
+        let length = (value.len() as u32 + 1).to_be_bytes();
+        [b"t", name.as_bytes(), b"\0L", &length, b"x", &length, value.as_bytes(), b"\0"].concat()
+    };
+    let title = property("media.name", "a tone");
+    let (name, role) = (property("application.name", "Firefox"), property("media.role", "phone"));
+    let wav = property("debug.wav-path", "/x");
+    let properties = [b"P", &name[..], &title, &role, &wav, b"N"].concat();
+    assert_eq!(ask(&mut s, CREATE_PLAYBACK_STREAM, 2, &properties), numbers(&[REPLY, 2, 0, 77, 4096]));
     let sound: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
     for part in sound.chunks(65_472) {
         write_frame(&mut s, 0, part).unwrap();
@@ -150,7 +157,8 @@ fn the_target_plays_and_does_not_record() {
     assert_eq!(number(commands[0], 2), 35, "no shared memory");
     assert!(commands[0].ends_with(&[b'c'; 256]), "this machine's cookie");
     assert!(!session.stderr.text().contains("ccc"), "the target has the cookie");
-    assert_eq!(&commands[2][10..], b"Ptmedia.name\0L\0\0\0\x02x\0\0\0\x02a\0N");
+    let labelled = property("application.name", "[exec:env] Firefox");
+    assert_eq!(commands[2][10..], [b"P", &title[..], &labelled, b"N"].concat());
 }
 
 #[test]
