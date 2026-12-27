@@ -11,16 +11,16 @@ lxc:INSTANCE, wsl:DISTRO, exec:COMMAND, or several of these joined with commas, 
 
 const SCHEMES: &str = "ssh docker podman nerdctl apple-container sbx k8s kube kubectl incus lxc wsl exec";
 
-/// The kinds that kubectl exec picks a pod from, each with its other names.
-const KINDS: [&str; 8] = [
-    "pod pods po",
-    "deployment deployments deploy deployment.apps",
-    "statefulset statefulsets sts statefulset.apps",
-    "daemonset daemonsets ds daemonset.apps",
-    "replicaset replicasets rs replicaset.apps",
-    "replicationcontroller replicationcontrollers rc",
-    "job jobs job.batch",
-    "service services svc",
+/// The kinds that kubectl exec picks a pod from, each with its other names, and their API groups.
+const KINDS: [(&str, &str); 8] = [
+    ("pod pods po", ""),
+    ("deployment deployments deploy", "apps"),
+    ("statefulset statefulsets sts", "apps"),
+    ("daemonset daemonsets ds", "apps"),
+    ("replicaset replicasets rs", "apps"),
+    ("replicationcontroller replicationcontrollers rc", ""),
+    ("job jobs", "batch"),
+    ("service services svc", ""),
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,8 +78,9 @@ impl K8s {
         })
     }
 
-    /// Names in Kubernetes have no `_` or `@`, so no two targets with a kind or a context get the
-    /// same slug. A pod without a context has the slug that it had before there were kinds.
+    /// Names in Kubernetes have no `_` or `@`, so no two `k8s:` targets with a kind or a context get
+    /// the same slug. A chain can share one with such a target, since `_` joins its slugs too. A pod
+    /// without a context has the slug that it had before there were kinds.
     fn slug(&self) -> String {
         let kind = self.kind.as_deref().and_then(kind_name).unwrap_or("pod");
         let (kind, separator) = if kind == "pod" && self.context.is_none() { (None, "-") } else { (Some(kind), "_") };
@@ -114,9 +115,17 @@ impl K8s {
     }
 }
 
-/// The full name of a kind in `KINDS`. kubectl also takes them capitalized, as in a manifest.
+/// The full name of a kind in `KINDS`. kubectl also takes them capitalized, as in a manifest, and
+/// with the group, as in deployment.apps, or the version and the group, as in deployment.v1.apps.
 fn kind_name(kind: &str) -> Option<&'static str> {
-    let names = KINDS.iter().find(|names| names.split(' ').any(|n| n.eq_ignore_ascii_case(kind)))?;
+    let (name, qualifier) = kind.split_once('.').map_or((kind, None), |(name, q)| (name, Some(q)));
+    let (names, group) = KINDS.iter().find(|(names, _)| names.split(' ').any(|n| n.eq_ignore_ascii_case(name)))?;
+    if let Some(qualifier) = qualifier {
+        let version = qualifier.strip_suffix(group)?;
+        if !version.is_empty() && !version.strip_suffix('.').is_some_and(|v| v.starts_with('v') && !v.contains('.')) {
+            return None;
+        }
+    }
     names.split(' ').next()
 }
 
@@ -420,8 +429,15 @@ mod tests {
         assert_eq!(args("k8s://shop/deploy/api/app"), "exec -i -n shop deploy/api -c app");
         assert_eq!(args("k8s:shop/deployment.apps/api"), "exec -i -n shop deployment.apps/api");
         assert_eq!(args("k8s:shop/StatefulSet/db"), "exec -i -n shop StatefulSet/db");
-        for kind in "pod po deployment sts statefulsets ds daemonset rs replicaset rc job jobs svc service".split(' ') {
+        for kind in "pod po deployment sts statefulsets ds daemonset rs replicaset rc job jobs svc service \
+                     deployment.apps deployments.apps deploy.apps deployment.v1.apps Deployment.v1.apps sts.apps \
+                     job.batch jobs.v1.batch pods.v1. svc."
+            .split_whitespace()
+        {
             assert_eq!(args(&format!("k8s:shop/{kind}/api")), format!("exec -i -n shop {kind}/api"));
+        }
+        for pod in ["deployment.batch", "deploy.myapps", "deploy.1.apps", "deploy.v1.x.apps", "svc.v1", "api.apps"] {
+            assert_eq!(args(&format!("k8s:shop/{pod}/app")), format!("exec -i -n shop {pod} -c app"));
         }
         // Namespaces, pods and deployments that are called what a kind is.
         assert_eq!(args("k8s:deploy"), "exec -i deploy");
@@ -580,7 +596,7 @@ mod tests {
         assert_eq!(slug("k8s:shop/pod/deploy/app"), "k8s-shop-deploy-app");
         assert_eq!(slug("k8s:service/pod/web"), "k8s-service-web");
         assert_eq!(slug("k8s:shop/deploy/api"), "k8s-shop_deployment_api");
-        assert_eq!(slug("k8s:shop/deployments/api"), slug("k8s:shop/deploy/api"));
+        assert_eq!(slug("k8s:shop/deployments.v1.apps/api"), slug("k8s:shop/deploy/api"));
         assert_eq!(slug("k8s:svc/api/app"), "k8s-service_api_app");
         assert_eq!(slug("k8s:@prod/shop/api"), "k8s-shop_pod_api@prod");
         assert_eq!(slug("k8s:@me@prod/deploy/api"), "k8s-deployment_api@me@prod");
