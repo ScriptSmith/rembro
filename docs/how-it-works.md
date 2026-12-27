@@ -74,6 +74,8 @@ cargo test
 cargo build --release --target x86_64-unknown-linux-musl
 ```
 
+On Linux, `cargo test` also runs whole sessions, with a script in place of the browser and `exec:env` as the target, so it needs no display or containers. `cargo test --test chromium -- --ignored` runs sessions with a real headless Chromium, which `REMBRO_TEST_CHROMIUM` can name.
+
 On macOS and Windows, `cargo build --release` builds rembro for that system. It copies Linux builds into targets: those next to it, those in its cache, or those from the release of the same version. To try a change to the agent from there, build rembro for Linux, for example with `cargo zigbuild --release --target aarch64-unknown-linux-musl`, and pass it with `--agent`.
 
 `--agent PATH` copies a different build into the target, for example a musl build while you work with a glibc one. `REMBRO_RELEASES` changes where rembro downloads other architectures' builds and waypipe from ([Other architectures](#other-architectures)).
