@@ -256,24 +256,30 @@ fn a_profile_open_in_another_session_is_refused() {
     let path = profile.to_str().unwrap();
     let other = sandbox.rembro(&["--profile", path, "exec:env", "http://localhost:1"]);
     other.launch(1);
-    open_in_chromium(&profile);
+    let lock = profile.join("SingletonLock");
+    wait("the browser to lock its profile", || fs::read_link(&lock).ok());
     let mut refused = sandbox.rembro(&["--profile", path, "local", "http://localhost:2"]);
     assert_eq!(refused.exit().code(), Some(1));
     refused.stderr.wait_for("is open in a rembro session for exec:env");
     drop(other);
 
     // Someone started a browser by hand on a profile that rembro keeps.
+    let _ = fs::remove_file(lock);
+    open_in_chromium(&profile);
     fs::write(profile.join("rembro-profile"), "").unwrap();
     let mut refused = sandbox.rembro(&["--profile", path, "local", "http://localhost:2"]);
     assert_eq!(refused.exit().code(), Some(1));
     refused.stderr.wait_for("might not load from this machine's network");
 }
 
-/// Locks its profile as Chromium or Firefox does, and stays running with its arguments.
+/// Locks its profile as Chromium or Firefox does, with Firefox's sign that it has opened its
+/// windows, and stays running with its arguments.
 const BROWSER_THAT_LOCKS: &str = r#"#!/bin/sh
 case $1 in
   --user-data-dir=*) ln -s "$(cat /proc/sys/kernel/hostname)-$$" "${1#*=}/SingletonLock" ;;
-  *) ln -s "127.0.0.1:+$$" "$2/lock" ;;
+  *) : >"$2/.parentlock"
+     echo '{"sessionstore-windows-restored":true}' >"$2/sessionCheckpoints.json"
+     ln -s "127.0.0.1:+$$" "$2/lock" ;;
 esac
 exec sh -c 'sleep 600; :' "$@"
 "#;

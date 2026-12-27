@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -302,6 +302,10 @@ fn pages_go_to_a_newer_headless_session_only_when_there_is_no_window() {
     window.launch(1);
     let debug = format!("--debug={}", free_port());
     let headless = other_session(&sandbox, &["--headless", &debug, "exec:env", "http://localhost:1"]);
+    // Headless Chromium takes pages once it has written down where its debugging endpoint is.
+    let args = wait("the headless browser", || fs::read_to_string(sandbox.path("other-browser/1/args")).ok());
+    let profile = args.lines().find_map(|a| a.strip_prefix("--user-data-dir=")).unwrap();
+    fs::write(Path::new(profile).join("DevToolsActivePort"), "1\n/devtools/browser/a\n").unwrap();
     assert!(rembro_open(&sandbox, "http://localhost:1/a").status.success());
     window.wait_for_page("http://localhost:1/a");
     drop(window);

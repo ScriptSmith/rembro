@@ -299,7 +299,8 @@ fn installing_shows_output() {
 }
 
 /// A browser in the target that prints its debugging endpoint in pieces after a very long line. It
-/// writes a file once it has printed everything, and later launches do too.
+/// writes a file once it has printed everything, and later launches do too. It locks its profile as
+/// Chromium does, which is when it takes later pages.
 const NOISY_BROWSER: &str = r#"#!/bin/sh
 n=1
 while ! mkdir "$FAKE_BROWSER_DIR/$n" 2>/dev/null; do n=$((n + 1)); done
@@ -310,6 +311,9 @@ if [ "$n" = 1 ]; then
   head -c 3000000 /dev/zero | tr '\0' x >&2
   printf '\nDevTools list' >&2; sleep 0.3; printf 'ening on ws://127.0.0.1:1/devtools/browser/a' >&2; sleep 0.3; echo b >&2
   echo 'DevTools listening on ws://127.0.0.1:1/another' >&2
+  for arg; do
+    case $arg in --user-data-dir=*) ln -s "$(uname -n)-$$" "${arg#*=}/SingletonLock" ;; esac
+  done
 else
   echo "launch $n"; head -c 3000000 /dev/zero | tr '\0' y >&2
 fi
