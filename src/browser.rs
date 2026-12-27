@@ -860,6 +860,8 @@ fn build(p: &Plan) -> Result<Launch, String> {
                     return Err("MiniBrowser cannot send only loopback through a proxy; drop --loopback-only".into());
                 }
                 l.argv.push(format!("--proxy=socks5://127.0.0.1:{socks_port}"));
+                // Its WebRTC takes no notice of the proxy.
+                l.argv.push("--enable-webrtc=false".into());
             }
             gui_env(&mut l, p.gui);
         }
@@ -1178,6 +1180,16 @@ mod tests {
             let pref = format!("\"media.peerconnection.ice.{webrtc}");
             assert!(has(&proxied, &pref) && !has(&loopback, &pref) && !has(&local, &pref));
         }
+    }
+
+    #[test]
+    fn minibrowser_flags() {
+        let path = "/usr/lib/webkitgtk-6.0/MiniBrowser";
+        let b = Resolved { name: "minibrowser".into(), family: Family::Minibrowser, path: path.into() };
+        let l = launch(&plan(&b, &[])).unwrap();
+        assert_eq!(l.argv[2..], ["--proxy=socks5://127.0.0.1:1080", "--enable-webrtc=false"]);
+        let l = launch(&Plan { net: Net::Local, ..plan(&b, &[]) }).unwrap();
+        assert_eq!(l.argv.len(), 2);
     }
 
     #[test]
