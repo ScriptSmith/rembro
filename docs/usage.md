@@ -283,7 +283,7 @@ When the browser runs here, it gets the target's timezone and language where the
 
 ## Running other programs
 
-`rembro run TARGET COMMAND [ARGS]...` runs any program in the target with the same display, sound and `BROWSER` setup as `--remote`. Its output comes back unchanged on rembro's stdout and stderr as the program writes it, and rembro exits with its exit status once all of it is printed. As in a local pipeline, a program whose output nobody reads waits, and one that writes to a closed pipe, as in `rembro run TARGET yes | head -1`, gets SIGPIPE. Its stdin is not connected, so use `ssh` or `docker exec -it` for interactive terminal programs.
+`rembro run TARGET COMMAND [ARGS]...` runs any program in the target with the same display, sound and `BROWSER` setup as `--remote`. Its output comes back unchanged on rembro's stdout and stderr as the program writes it, and rembro exits with its exit status once all of it is printed. As in a local pipeline, a program whose output nobody reads waits, and one that writes to a closed pipe, as in `rembro run TARGET yes | head -1`, gets SIGPIPE. stdout and stderr travel separately, so when both go to the same place, as with `2>&1`, their lines can change order, and a line of one can break into a line of the other. The program's stdin is not connected, so use `ssh` or `docker exec -it` for interactive terminal programs.
 
 rembro's options go before the command, and everything from the command on belongs to it. `rembro run` takes `--display`, `--x11-trusted`, `--no-audio`, `--microphone`, `--agent`, `--quiet` and `--verbose`. `--display none` runs a program without a display. When neither this machine nor the target has a display, `rembro run` prints a warning and does the same.
 
