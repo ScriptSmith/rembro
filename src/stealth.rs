@@ -17,6 +17,8 @@ use crate::target::Target;
 pub struct Stealth {
     /// A headless Chromium's user agent, without "HeadlessChrome".
     pub user_agent: Option<String>,
+    /// Chromium's major version, if rembro looked it up for the user agent.
+    pub major: Option<u32>,
     /// The target's timezone, such as "America/New_York", for a browser that runs here.
     pub timezone: Option<String>,
     /// The target's language as a BCP 47 tag, such as "de-DE", for a browser that runs here.
@@ -70,8 +72,9 @@ pub fn prepare(b: &Browse, s: &Session, browser: &Resolved) -> Result<Option<Ste
             } else {
                 (local_version(&browser.path), Os::HERE)
             };
-            let ua =
-                version.and_then(|v| chromium_version(browser, &v)).map(|(major, edge)| user_agent(major, edge, os));
+            let version = version.and_then(|v| chromium_version(browser, &v));
+            st.major = version.map(|(major, _)| major);
+            let ua = version.map(|(major, edge)| user_agent(major, edge, os));
             st.user_agent = Some(ua.ok_or_else(|| {
                 format!(
                     "cannot tell which version of Chromium {} is, so pages would see HeadlessChrome in its user \
@@ -88,7 +91,7 @@ pub fn prepare(b: &Browse, s: &Session, browser: &Resolved) -> Result<Option<Ste
 }
 
 /// Says when pages in a browser in the target will find WebGL missing or rendered in software.
-pub fn check_webgl(s: &Session, family: Family, gui: Gui) {
+pub fn check_webgl(s: &Session, family: Family, gui: Gui, args: &[String]) {
     if gui == Gui::X11 && family == Family::Chromium {
         // The GPU's buffers can't reach this machine's X server through a forwarded connection.
         return eprintln!(
@@ -102,6 +105,17 @@ pub fn check_webgl(s: &Session, family: Family, gui: Gui) {
         eprintln!(
             "rembro: {} has no GPU, so pages there find WebGL missing, or rendered in software by SwiftShader or \
              llvmpipe",
+            s.label
+        );
+    } else if gui == Gui::Headless
+        && family == Family::Chromium
+        && s.info.display.is_none()
+        && s.info.wayland_display.is_none()
+        && !args.iter().any(|a| a.starts_with("--use-angle="))
+    {
+        eprintln!(
+            "rembro: headless Chromium uses a GPU only where there is a display, and {} has none, so WebGL is rendered \
+             in software; to use the GPU, give the browser --use-angle=gl-egl after --",
             s.label
         );
     }

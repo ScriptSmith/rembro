@@ -415,7 +415,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
     let gui = setup_gui(s, &gui_opts, &dir, !b.headless)?;
     let gui_kind = if b.headless { Gui::Headless } else { gui.gui.unwrap_or(Gui::X11) };
     if stealth.is_some() {
-        stealth::check_webgl(s, browser.family, gui_kind);
+        stealth::check_webgl(s, browser.family, gui_kind, &b.browser_args);
     }
     let started = Instant::now();
     s.call::<String>(&Call::Shim)?;

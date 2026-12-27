@@ -714,9 +714,11 @@ fn build(p: &Plan) -> Result<Launch, String> {
                         "--disable-renderer-backgrounding".into(),
                         "--disable-background-timer-throttling".into(),
                     ]);
-                } else if port == 0 || p.gui == Gui::Headless {
-                    // Port 0 sets navigator.webdriver, and so does --headless in old versions. A
-                    // window doesn't get this flag for nothing, as it brings a warning bar.
+                } else if port == 0
+                    || p.gui == Gui::Headless && p.stealth.and_then(|st| st.major).is_none_or(|major| major < 129)
+                {
+                    // Port 0 sets navigator.webdriver, and so does --headless in old versions.
+                    // Others don't get this flag for nothing, as its warning bar shortens pages.
                     l.argv.push("--disable-blink-features=AutomationControlled".into());
                 }
             }
@@ -1047,6 +1049,7 @@ mod tests {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36";
         let st = Stealth {
             user_agent: Some(ua.into()),
+            major: Some(157),
             timezone: Some("America/New_York".into()),
             language: Some("de-DE".into()),
         };
@@ -1105,6 +1108,13 @@ mod tests {
         for debug_port in [None, Some(9222)] {
             let l = launch(&Plan { debug_port, ..windowed }).unwrap();
             assert!(!l.argv.iter().any(|a| a.starts_with("--disable-blink-features")));
+        }
+
+        // Without a window, only versions before 129 do, whatever the port.
+        for (major, needed) in [(Some(128), true), (Some(129), false), (None, true)] {
+            let st = Stealth { major, ..Default::default() };
+            let l = launch(&Plan { stealth: Some(&st), debug_port: Some(9222), ..headless }).unwrap();
+            assert_eq!(l.argv.iter().any(|a| a.starts_with("--disable-blink-features")), needed, "{major:?}");
         }
 
         // In the target, with a window: no --disable-gpu, so a GPU there is used. The target
