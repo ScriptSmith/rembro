@@ -132,6 +132,8 @@ fn the_local_target_leaves_rembros_own_directory_alone() {
     session.launch(1);
     assert_eq!(fs::read_dir(install).unwrap().count(), 1);
     fs::set_permissions(install, fs::Permissions::from_mode(0o755)).unwrap();
+    // Agents for other targets run from here where a container shares this home directory.
+    assert_eq!(fs::metadata(sandbox.path("cache/rembro")).unwrap().permissions().mode() & 0o777, 0o700);
     let open = sandbox.path("cache/rembro/local/bin/rembro-open");
     assert!(sandbox.command(open).arg("http://localhost:1/a").status().unwrap().success());
     session.wait_for_page("http://localhost:1/a");

@@ -398,7 +398,7 @@ impl Agent {
         if !bin.is_absolute() {
             return Err("HOME is not set, so there is no directory for its commands".into());
         }
-        fs::create_dir_all(&bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
+        sys::create_private_dirs(&bin).map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
         for (name, fallback) in [("rembro-open", ""), ("xdg-open", "--fallback xdg-open ")] {
             let script = format!("{WRAPPER}{} open {fallback}\"$@\"\n", util::sh_quote(&exe.to_string_lossy()));
             let path = bin.join(name);
@@ -674,7 +674,7 @@ fn os_ids() -> Vec<String> {
 fn store(mut s: UnixStream, path: &Path, tmp: &Path, size: u64, mode: u32) {
     let result = (|| -> io::Result<()> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            sys::create_private_dirs(parent)?;
         }
         let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(tmp)?;
         let n = io::copy(&mut (&mut s).take(size), &mut f)?;

@@ -155,6 +155,12 @@ mod imp {
         }
     }
 
+    /// Creates a directory and those above it that are missing, all of which only this user can open.
+    pub fn create_private_dirs(path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+    }
+
     /// Whether `path` is a directory, not a link to one, that this user owns and only this
     /// user can open.
     pub fn is_private_dir(path: &Path) -> bool {
@@ -260,6 +266,10 @@ mod imp {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
             r => r,
         }
+    }
+
+    pub fn create_private_dirs(path: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(path)
     }
 
     /// Whether `path` is a directory. The system's temporary directory is the user's own.

@@ -45,7 +45,7 @@ fn download(file: &str, dest: &Path, verbose: bool) -> Result<(), String> {
     let base = std::env::var("REMBRO_RELEASES").unwrap_or_else(|_| RELEASES.into());
     let base = format!("{}/v{}", base.trim_end_matches('/'), env!("CARGO_PKG_VERSION"));
     let dir = dest.parent().unwrap();
-    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    sys::create_private_dirs(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     eprintln!("rembro: downloading {file} from {base}");
     let sums = String::from_utf8(get(&format!("{base}/SHA256SUMS"), verbose)?).map_err(|_| "SHA256SUMS is not text")?;
     let want = sums
