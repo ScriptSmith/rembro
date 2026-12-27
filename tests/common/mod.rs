@@ -26,7 +26,9 @@ pub const PATIENCE: Duration = Duration::from_secs(30);
 /// A launch that comes earlier leaves a file called `early`.
 const FAKE_BROWSER: &str = r#"#!/bin/sh
 n=1
-while ! mkdir "$FAKE_BROWSER_DIR/$n" 2>/dev/null; do n=$((n + 1)); done
+# Ubuntu's mkdir can succeed for two launches at once, and a file that must be new can't.
+while ! (set -C; : >"$FAKE_BROWSER_DIR/.$n") 2>/dev/null; do n=$((n + 1)); done
+mkdir "$FAKE_BROWSER_DIR/$n"
 profile= last=
 for arg; do
   case $arg in --user-data-dir=*) profile=${arg#*=} ;; esac

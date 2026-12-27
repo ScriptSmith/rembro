@@ -303,7 +303,8 @@ fn installing_shows_output() {
 /// Chromium does, which is when it takes later pages.
 const NOISY_BROWSER: &str = r#"#!/bin/sh
 n=1
-while ! mkdir "$FAKE_BROWSER_DIR/$n" 2>/dev/null; do n=$((n + 1)); done
+while ! (set -C; : >"$FAKE_BROWSER_DIR/.$n") 2>/dev/null; do n=$((n + 1)); done
+mkdir "$FAKE_BROWSER_DIR/$n"
 printf '%s\n' "$@" >"$FAKE_BROWSER_DIR/$n/args.tmp"
 mv "$FAKE_BROWSER_DIR/$n/args.tmp" "$FAKE_BROWSER_DIR/$n/args"
 if [ "$n" = 1 ]; then

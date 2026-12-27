@@ -475,7 +475,8 @@ fn rembro_open_fails_when_the_browser_takes_no_pages() {
         let args = ["--headless", &debug, "--ports", "none", "exec:env", "http://localhost:1"];
         let args: Vec<_> = remote.into_iter().chain(args).collect();
         let session = sandbox.rembro_with(&args, |cmd| {
-            let _ = fs::remove_dir_all(sandbox.path("browser/1"));
+            fs::remove_dir_all(sandbox.path("browser")).unwrap();
+            fs::create_dir(sandbox.path("browser")).unwrap();
             cmd.env("REMBRO_BROWSER", &firefox);
         });
         session.launch(1);
