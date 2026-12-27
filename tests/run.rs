@@ -359,7 +359,9 @@ fn a_browser_in_the_target() {
 fn a_browser_whose_output_nobody_reads() {
     for (remote, message) in [(true, false), (true, true), (false, false), (false, true)] {
         let sandbox = Sandbox::new();
-        sandbox.script("fake-chromium", "#!/bin/sh\n: >\"$FAKE_BROWSER_DIR/started\"\nexec yes >&2\n");
+        // The second one hands its page to the first, as browsers do.
+        let browser = "#!/bin/sh\ncd \"$FAKE_BROWSER_DIR\"\n[ ! -e started ] || exit 0\n: >started\nexec yes >&2\n";
+        sandbox.script("fake-chromium", browser);
         let (_reader, writer) = std::io::pipe().unwrap();
         let port = free_port();
         let ports = format!("--ports={port}");

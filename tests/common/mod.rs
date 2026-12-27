@@ -117,10 +117,11 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         // The browsers that `rembro run` opens for links stay open when it ends.
         let dir = format!("{}/", self.dir.display());
-        for pid in processes(&dir) {
+        let left = || processes_with(&dir, &["cmdline", "environ"]);
+        for pid in left() {
             let _ = Command::new("kill").arg(pid.to_string()).status();
         }
-        wait_until(Duration::from_secs(10), || processes(&dir).is_empty().then_some(()));
+        wait_until(Duration::from_secs(10), || left().is_empty().then_some(()));
         if thread::panicking() {
             eprintln!("the sandbox stays in {}", self.dir.display());
         } else {
@@ -368,13 +369,17 @@ pub fn http_server(port: u16, delay: Duration, body: &'static str) -> SocketAddr
 
 /// The processes whose command line has `needle` in it.
 pub fn processes(needle: &str) -> Vec<u32> {
+    processes_with(needle, &["cmdline"])
+}
+
+/// The processes that have `needle` in one of these files in /proc/PID.
+fn processes_with(needle: &str, files: &[&str]) -> Vec<u32> {
+    let has = |path: String| fs::read(path).is_ok_and(|c| String::from_utf8_lossy(&c).contains(needle));
     let Ok(entries) = fs::read_dir("/proc") else { return Vec::new() };
     entries
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.parse().ok())
-        .filter(|pid| {
-            fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(needle))
-        })
+        .filter(|pid| files.iter().any(|file| has(format!("/proc/{pid}/{file}"))))
         .collect()
 }
 
