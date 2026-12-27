@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::browser::Family;
 
 /// Bumped whenever a message changes shape, so mismatched builds fail clearly.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 /// A request from rembro to the agent. Each one gets exactly one reply.
 #[derive(Serialize, Deserialize, Debug)]
@@ -43,7 +43,7 @@ pub enum Call {
         port: u16,
     },
     FreePort,
-    /// Starts a process. With `shim`, its BROWSER and xdg-open hand URLs back to rembro.
+    /// Starts a process. With `shim`, its BROWSER and xdg-open hand URLs back to this session.
     Spawn {
         argv: Vec<String>,
         env: Vec<(String, String)>,
@@ -60,8 +60,11 @@ pub enum Call {
         path: String,
     },
     /// Listens for URLs from the target's BROWSER and xdg-open, and returns the directory
-    /// that holds those commands.
-    Shim,
+    /// that holds those commands. Programs that rembro did not start use a `headless` session
+    /// only when there is no other.
+    Shim {
+        headless: bool,
+    },
     /// The CA certificates added to the target's trust store, as (source, PEM text).
     ExtraCas,
     /// Runs a short command and returns its exit code and stdout.

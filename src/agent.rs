@@ -108,8 +108,9 @@ struct Agent {
     restores: Mutex<Vec<profile::Restore>>,
     /// Debugging ports this session has reserved, by `Call::PortFree` or by listening on them.
     ports: Mutex<HashMap<u16, Option<PortLock>>>,
-    /// The directory with the BROWSER and xdg-open commands, once `Call::Shim` set them up.
-    shim: Mutex<Option<PathBuf>>,
+    /// The directory with the BROWSER and xdg-open commands, and the socket they send URLs to,
+    /// once `Call::Shim` set them up.
+    shim: Mutex<Option<(PathBuf, PathBuf)>>,
     next_proc: AtomicU32,
     target_proxy: AtomicBool,
     proxy: ProxyEnv,
@@ -282,7 +283,7 @@ impl Agent {
                 json!(l.local_addr().map_err(|e| e.to_string())?.port())
             }
             Call::Spawn { argv, mut env, unset, shim } => {
-                if shim && let Some(bin) = self.shim.lock().unwrap().clone() {
+                if shim && let Some((bin, socket)) = self.shim.lock().unwrap().clone() {
                     let path = env
                         .iter()
                         .find(|(k, _)| k == "PATH")
@@ -292,6 +293,7 @@ impl Agent {
                     env.retain(|(k, _)| k != "PATH" && k != "BROWSER");
                     env.push(("PATH".into(), format!("{}:{path}", bin.display())));
                     env.push(("BROWSER".into(), bin.join("rembro-open").to_string_lossy().into_owned()));
+                    env.push((SOCKET_VAR.into(), socket.to_string_lossy().into_owned()));
                 }
                 json!(self.spawn(mux, argv, env, unset)?)
             }
@@ -302,7 +304,7 @@ impl Agent {
                 Value::Null
             }
             Call::Stat { path } => json!(fs::metadata(self.path(&path)?).ok().map(|m| m.len())),
-            Call::Shim => json!(self.shim(mux)?.to_string_lossy()),
+            Call::Shim { headless } => json!(self.shim(mux, headless)?.to_string_lossy()),
             Call::ExtraCas => json!(extra_cas()),
             Call::Capture { argv, timeout_ms } => json!(capture(&argv, Duration::from_millis(timeout_ms))?),
             Call::Profile { profile, family, target } => {
@@ -354,9 +356,9 @@ impl Agent {
     }
 
     /// Writes the BROWSER and xdg-open commands, and listens for the URLs they send.
-    fn shim(&self, mux: &Arc<Mux>) -> Result<PathBuf, String> {
+    fn shim(&self, mux: &Arc<Mux>, headless: bool) -> Result<PathBuf, String> {
         let mut shim = self.shim.lock().unwrap();
-        if let Some(bin) = &*shim {
+        if let Some((bin, _)) = &*shim {
             return Ok(bin.clone());
         }
         let exe = fs::read_link("/proc/self/exe").map_err(|e| format!("cannot find the agent: {e}"))?;
@@ -376,11 +378,12 @@ impl Agent {
         }
         let dir = socket_dir(std::env::var("XDG_RUNTIME_DIR").ok().as_deref())
             .ok_or("no private directory for the URL socket")?;
-        let path = dir.join(format!("open-{}.sock", std::process::id()));
+        let kind = if headless { HEADLESS } else { SOCKET };
+        let path = dir.join(format!("{kind}{}.sock", std::process::id()));
         let _ = fs::remove_file(&path);
         let l = UnixListener::bind(&path).map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
         let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        self.files.lock().unwrap().push(path);
+        self.files.lock().unwrap().push(path.clone());
         let mux = mux.clone();
         thread::spawn(move || {
             for s in l.incoming().flatten() {
@@ -400,7 +403,7 @@ impl Agent {
                 });
             }
         });
-        *shim = Some(bin.clone());
+        *shim = Some((bin.clone(), path));
         Ok(bin)
     }
 
@@ -726,7 +729,7 @@ fn socket_dir(runtime: Option<&str>) -> Option<PathBuf> {
 }
 
 /// `rembro open [--fallback CMD] URL`, run by the BROWSER and xdg-open commands in the
-/// target: hands the URL to the newest rembro session, or runs the real CMD.
+/// target: hands the URL to a rembro session, or runs the real CMD.
 pub fn open_main(args: &[String]) -> ! {
     let (fallback, args) = match args {
         [flag, cmd, rest @ ..] if flag == "--fallback" => (Some(cmd.as_str()), rest),
@@ -773,7 +776,16 @@ fn is_wrapper(path: &Path) -> bool {
         && String::from_utf8_lossy(&head).contains(" open --fallback ")
 }
 
-fn send_url(url: &str) -> Result<(), String> {
+/// Names the socket of the session that started a program.
+const SOCKET_VAR: &str = "REMBRO_SOCKET";
+
+/// How the names of the sockets start, for any session and for a headless one.
+const SOCKET: &str = "open-";
+const HEADLESS: &str = "open-headless-";
+
+/// The sockets to try, best first: that of the session that started this program, and then the
+/// newest ones, with headless sessions after all the others.
+fn sockets() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(d) = socket_dir(std::env::var("XDG_RUNTIME_DIR").ok().as_deref()) {
         dirs.push(d);
@@ -783,16 +795,24 @@ fn send_url(url: &str) -> Result<(), String> {
     {
         dirs.push(d);
     }
-    let mut socks: Vec<(std::time::SystemTime, PathBuf)> = dirs
+    let mut socks: Vec<_> = dirs
         .iter()
         .filter_map(|d| fs::read_dir(d).ok())
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("open-"))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let time = e.metadata().ok()?.modified().ok()?;
+            name.starts_with(SOCKET).then(|| (name.starts_with(HEADLESS), std::cmp::Reverse(time), e.path()))
+        })
         .collect();
-    socks.sort_by_key(|s| std::cmp::Reverse(s.0));
-    for (_, path) in socks {
+    socks.sort();
+    let own = std::env::var_os(SOCKET_VAR).map(PathBuf::from);
+    own.into_iter().chain(socks.into_iter().map(|s| s.2)).collect()
+}
+
+fn send_url(url: &str) -> Result<(), String> {
+    for path in sockets() {
         let mut s = match UnixStream::connect(&path) {
             Ok(s) => s,
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {

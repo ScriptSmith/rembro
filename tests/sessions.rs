@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
-use common::{Sandbox, exists, get, http_server, wait};
+use common::{Sandbox, Session, exists, free_port, get, http_server, wait};
 
 /// The agent that a session has put in `dir`.
 fn agent_in(dir: PathBuf) -> PathBuf {
@@ -221,4 +221,60 @@ fn a_connection_that_ends_as_it_comes_into_use_is_replaced() {
         response.ends_with("still here").then_some(())
     });
     assert_eq!(connections(&sandbox), 6, "{}", session.stderr.text());
+}
+
+/// Runs the target's `rembro-open` as a program that rembro didn't start.
+fn rembro_open(sandbox: &Sandbox, url: &str) -> std::process::Output {
+    sandbox.command(sandbox.path("cache/rembro/bin/rembro-open")).arg(url).output().unwrap()
+}
+
+/// Starts a session whose browser is not the sandbox's, so that it takes none of its pages.
+fn other_session(sandbox: &Sandbox, args: &[&str]) -> Session {
+    let browser = sandbox.path("other-browser");
+    let _ = fs::create_dir(&browser);
+    let session = sandbox.rembro_with(args, |cmd| {
+        cmd.arg("--verbose").env("FAKE_BROWSER_DIR", browser);
+    });
+    session.stderr.wait_for("SOCKS server on");
+    session
+}
+
+#[test]
+fn pages_go_to_a_newer_headless_session_only_when_there_is_no_window() {
+    let sandbox = Sandbox::new();
+    let window = sandbox.rembro(&["exec:env", "http://localhost:1"]);
+    window.launch(1);
+    let debug = format!("--debug={}", free_port());
+    let headless = other_session(&sandbox, &["--headless", &debug, "exec:env", "http://localhost:1"]);
+    assert!(rembro_open(&sandbox, "http://localhost:1/a").status.success());
+    window.wait_for_page("http://localhost:1/a");
+    drop(window);
+    assert!(rembro_open(&sandbox, "http://localhost:1/b").status.success());
+    headless.stderr.wait_for("opening http://localhost:1/b");
+    assert!(!headless.stderr.text().contains("opening http://localhost:1/a"));
+}
+
+#[test]
+fn programs_that_rembro_starts_use_their_own_session() {
+    let sandbox = Sandbox::new();
+    let go = sandbox.path("go");
+    let script = format!(
+        "env >{0}.env; while [ ! -e {0} ]; do sleep 0.1; done; rembro-open http://localhost:1/own; sleep 600",
+        go.display()
+    );
+    let mut run = sandbox.rembro(&["run", "--display", "none", "exec:env", "sh", "-c", &script]);
+    let env = wait("the program", || fs::read_to_string(sandbox.path("go.env")).ok().filter(|e| e.ends_with('\n')));
+    let newer = other_session(&sandbox, &["exec:env", "http://localhost:1"]);
+    fs::write(&go, "").unwrap();
+    run.wait_for_page("http://localhost:1/own");
+    assert!(!newer.stderr.text().contains("opening"), "{}", newer.stderr.text());
+    // Once that session has gone, what is left of it uses the others. The browser for the page
+    // is a session too, in the same process group.
+    assert_eq!(unsafe { libc::kill(-(run.child.id() as i32), libc::SIGTERM) }, 0);
+    run.exit();
+    wait("the sessions to end", || (fs::read_dir(sandbox.path("run/rembro")).unwrap().count() == 1).then_some(()));
+    let own = env.lines().find_map(|l| l.strip_prefix("REMBRO_SOCKET=")).unwrap();
+    let mut left = sandbox.command(sandbox.path("cache/rembro/bin/rembro-open"));
+    assert!(left.arg("http://localhost:1/left").env("REMBRO_SOCKET", own).status().unwrap().success());
+    newer.stderr.wait_for("opening http://localhost:1/left");
 }

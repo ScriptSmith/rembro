@@ -418,7 +418,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         stealth::check_webgl(s, browser.family, gui_kind, &b.browser_args);
     }
     let started = Instant::now();
-    host::take_urls(s)?;
+    host::take_urls(s, b.headless)?;
 
     let Opened { path: profile, busy, directory } = profile_dir(b, s, &browser)?;
     let temporary = !matches!(b.profile_arg(), ProfileArg::Kept(_));
