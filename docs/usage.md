@@ -243,7 +243,9 @@ The default also leaves out the usual ports of databases and other services that
 
 If your HTTP server uses one of these, name it with `--ports`. rembro looks at every port that `--ports` names, so `--ports 5000-6000` and `--ports all` include 5432.
 
-While the browser is open, rembro checks the target's listening ports every two seconds and opens a tab for each new HTTP server. A port that refuses or closes the connection may belong to a server that is still starting, so rembro tries it a few more times over 20 seconds. A port that answers with something other than HTTP or TLS is asked once. Each port gets one tab at most, so a server that restarts doesn't get another, and with `--watch` and a URL, neither do the servers that were listening when rembro started. Watching is on by default when you give no URL. `--watch` turns it on when you do, and `--no-watch` turns it off.
+While the browser is open, rembro checks the target's listening ports every two seconds and opens a tab for each new HTTP server. A new port that refuses or closes the connection may belong to a server that is still starting, so rembro tries it up to four more times over 20 seconds. A port that was listening when rembro started and closes the connection gets one more request ten seconds later, so it sees at most three connections, one of them for TLS. A port that answers with something other than HTTP or TLS is asked once. Each port gets one tab at most, so a server that restarts doesn't get another, and with `--watch` and a URL, neither do the servers that were listening when rembro started. Watching is on by default when you give no URL. `--watch` turns it on when you do, and `--no-watch` turns it off.
+
+Docker listens on a published port as soon as the container starts, and drops connections until the server in it is up. If that takes longer than rembro keeps trying, open the page in the browser yourself.
 
 ### From programs in the target
 

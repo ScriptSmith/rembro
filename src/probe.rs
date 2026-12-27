@@ -16,8 +16,9 @@ const TLS_MAJOR: u8 = 3;
 const NO_APPLICATION_PROTOCOL: u8 = 120;
 
 /// Sends the port an HTTP request, and waits as long as `wait` for the answer. Servers log
-/// what they can't read, so only a port that may well be HTTPS gets a TLS handshake too.
-pub fn probe(port: u16, wait: Duration) -> Answer {
+/// what they can't read, so only a port that may well be HTTPS gets a TLS handshake too, and
+/// without `tls`, none that closed the connection does.
+pub fn probe(port: u16, wait: Duration, tls: bool) -> Answer {
     let first = ask(port, REQUEST, wait);
     let bad_request = first.as_ref().is_ok_and(|f| f.starts_with(b"HTTP/") && f.ends_with(b" 400"));
     let plain = match first {
@@ -25,7 +26,7 @@ pub fn probe(port: u16, wait: Duration) -> Answer {
         Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Answer::Silent,
         Err(_) => Answer::Refused,
     };
-    if !bad_request && !matches!(plain, Answer::HungUp | Answer::Refused) {
+    if !bad_request && !(tls && matches!(plain, Answer::HungUp | Answer::Refused)) {
         return plain;
     }
     match ask(port, &client_hello(), TLS_WAIT).map(|first| tell(&first)) {

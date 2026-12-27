@@ -231,30 +231,52 @@ fn other_servers_are_asked_once() {
     // Without TLS, PostgreSQL only hangs up, and so may a server that is still starting.
     let (_, hangups) = counted(database, tls(b"", b""));
     let asked = [&banners, &refusals, &hangups];
-    wait("the requests", || asked.iter().all(|n| n.load(Ordering::SeqCst) > 0).then_some(()));
+    wait("the requests", || (hangups.load(Ordering::SeqCst) > 1 && refusals.load(Ordering::SeqCst) > 1).then_some(()));
     thread::sleep(Duration::from_secs(5));
     assert_eq!(asked.map(|n| n.load(Ordering::SeqCst)), [1, 2, 2]);
     assert!(session.pages().is_empty(), "{:?}", session.pages());
 }
 
-/// Docker's proxy listens before the server in the container does, and drops connections until then.
+/// Java's debug port and Kafka read a few bytes and reset the connection, and databases read the
+/// whole request and hang up. Most of them log an error each time.
 #[test]
-fn a_port_that_closes_connections_is_asked_again() {
+fn a_server_that_was_there_before_sees_three_connections() {
     let sandbox = Sandbox::new();
-    let up = Arc::new(Mutex::new(false));
-    let server_up = up.clone();
-    let (port, requests) = counted(0, move |s| {
-        if *server_up.lock().unwrap() {
-            answer_after(Duration::ZERO)(s);
+    let (resets, reset) = counted(0, |mut s| drop(s.read_exact(&mut [0u8; 4])));
+    let (hangs_up, hung_up) = counted(0, tls(b"", b""));
+    let session = sandbox.rembro(&["exec:env", "--ports", &list(&[resets, hangs_up])]);
+    session.stderr.wait_for("still trying port");
+    // Which it says once it has given up on both.
+    session.stderr.wait_for("no HTTP servers are listening");
+    assert_eq!([&reset, &hung_up].map(|n| n.load(Ordering::SeqCst)), [3, 3]);
+}
+
+/// Docker's proxy listens before the server in the container does, and drops connections until
+/// then. Drops them here until `up`, and then hands them to `serve`.
+fn proxy(port: u16, up: Duration, serve: impl Fn(TcpStream) + Send + Sync + 'static) -> u16 {
+    let started = Instant::now();
+    listen(port, move |s| {
+        if started.elapsed() >= up {
+            serve(s);
         }
-    });
-    let session = sandbox.rembro(&["exec:env", "--ports", &port.to_string()]);
+    })
+    .port()
+}
+
+#[test]
+fn servers_behind_a_proxy_get_tabs_once_they_are_up() {
+    let sandbox = Sandbox::new();
+    let (new, new_https) = (free_port(), free_port());
+    let before = proxy(0, Duration::from_secs(6), answer_after(Duration::ZERO));
+    let before_https = proxy(0, Duration::from_secs(6), tls(SERVER_HELLO, BAD_REQUEST));
+    let session = sandbox.rembro(&["exec:env", "--ports", &list(&[before, before_https, new, new_https])]);
     session.launch(1);
-    thread::sleep(Duration::from_secs(5));
-    let before = requests.load(Ordering::SeqCst);
-    *up.lock().unwrap() = true;
-    session.wait_for_page(&format!("http://localhost:{port}"));
-    assert!((2..=6).contains(&before), "{before} connections in 5 seconds");
+    proxy(new, Duration::from_secs(5), answer_after(Duration::ZERO));
+    proxy(new_https, Duration::from_secs(5), tls(SERVER_HELLO, b""));
+    session.wait_for_page(&format!("http://localhost:{new}"));
+    session.wait_for_page(&format!("http://localhost:{before}"));
+    session.wait_for_page(&format!("https://localhost:{before_https}"));
+    session.wait_for_page(&format!("https://localhost:{new_https}"));
 }
 
 /// Starts rembro with a browser that is ready once the sandbox has a file `start`. In the

@@ -35,10 +35,12 @@ pub enum Call {
     },
     Listening,
     /// Finds out what answers on a port of the target's loopback, and returns an `Answer`. A
-    /// server that accepts the connection gets `wait_ms` to say something.
+    /// server that accepts the connection gets `wait_ms` to say something. One that answers 400
+    /// gets a TLS handshake too, and with `tls`, so does one that closes the connection.
     Probe {
         port: u16,
         wait_ms: u64,
+        tls: bool,
     },
     /// Whether nothing listens on 127.0.0.1:PORT and no other rembro session in the target
     /// has reserved it. A free port stays reserved for this session.

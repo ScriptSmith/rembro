@@ -279,7 +279,7 @@ impl Agent {
                 ports.dedup();
                 json!(ports)
             }
-            Call::Probe { port, wait_ms } => json!(probe::probe(port, Duration::from_millis(wait_ms))),
+            Call::Probe { port, wait_ms, tls } => json!(probe::probe(port, Duration::from_millis(wait_ms), tls)),
             Call::PortFree { port } => {
                 json!(TcpListener::bind(("127.0.0.1", port)).is_ok() && self.reserve_port(port))
             }
