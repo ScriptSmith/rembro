@@ -110,7 +110,10 @@ own() {{
   case $2,$4 in d*,"$u") ;; l*) skip "$1 is a link";; *) skip "$1 belongs to user ${{4:-?}}";; esac
 }}
 make() {{
-  e=$(mkdir -p "$1" 2>&1) || {{ skip "${{e:-$1 cannot be created}}"; return; }}
+  e=$(mkdir -p "$1" 2>&1) || {{
+    case $e in *"$1"*) ;; *) e="$1 cannot be created${{e:+: $e}}";; esac
+    skip "$e"; return
+  }}
   own "$1" || return
   e=$(chmod 700 "$1" 2>&1) || skip "${{e:-$1 cannot be changed}}"
 }}

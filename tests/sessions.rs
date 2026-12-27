@@ -84,7 +84,7 @@ fn an_agent_behind_a_link_does_not_run() {
     // It says why it skipped each one.
     let said = session.stderr.text();
     let link = format!("; {} is a link; /dev/shm/rembro-", next_dir(&sandbox).display());
-    assert!(said.contains("cache/rembro") && said.contains("File exists"), "{said}");
+    assert!(said.contains("cache/rembro") && said.contains(" exists; "), "{said}");
     assert!(said.contains(&link) && said.contains(" belongs to user 4242)"), "{said}");
 }
 
