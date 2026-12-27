@@ -225,6 +225,19 @@ fn a_program_can_say_goodbye() {
 }
 
 #[test]
+fn a_program_can_finish_after_the_connection_ends() {
+    let sandbox = Sandbox::new();
+    let finished = sandbox.path("finished");
+    // A closed pipe would end it with SIGPIPE: the agent takes the first line, and a later one fails.
+    let bye = format!("for i in 1 2 3; do echo bye; echo bye >&2; sleep 0.1; done; : >'{}'; exit", finished.display());
+    let mut session = run(&sandbox, &format!("trap \"{bye}\" TERM; echo ready; while :; do sleep 0.1; done"));
+    session.stdout.wait_for("ready\n");
+    session.signal("KILL");
+    session.exit();
+    wait("the program to finish", || finished.exists().then_some(()));
+}
+
+#[test]
 fn a_closed_stdout_ends_the_program() {
     let sandbox = Sandbox::new();
     let (mut session, reader) = run_unread(&sandbox, "yes; echo \"yes exited with $?\" >&2; exit 4");
