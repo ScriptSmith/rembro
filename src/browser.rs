@@ -595,7 +595,7 @@ fn pac(socks_port: u16) -> String {
     format!(
         "function FindProxyForURL(url, host) {{\n  \
          host = host.replace(/\\.$/, \"\");\n  \
-         if (host == \"localhost\" || dnsDomainIs(host, \".localhost\") || shExpMatch(host, \"127.*\") ||\n      \
+         if (host == \"localhost\" || dnsDomainIs(host, \".localhost\") || /^127(\\.\\d+){{3}}$/.test(host) ||\n      \
          host == \"::1\" || host == \"[::1]\")\n    \
          return \"SOCKS5 127.0.0.1:{socks_port}\";\n  \
          return \"DIRECT\";\n}}\n"
@@ -932,6 +932,8 @@ mod tests {
         // localhost. and app.localhost. are loopback too.
         assert!(pac.contains("host = host.replace(/\\.$/, \"\");"), "{pac}");
         assert!(pac.contains("dnsDomainIs(host, \".localhost\")"), "{pac}");
+        // 127.example.com is not.
+        assert!(pac.contains(r"/^127(\.\d+){3}$/.test(host)"), "{pac}");
     }
 
     #[test]

@@ -33,7 +33,7 @@ rembro also configures the browser so that traffic does not go around the proxy:
 
 SOCKS carries only TCP, so QUIC and WebRTC media cannot reach the target. Use `--remote` for those.
 
-`--loopback-only` sends only `localhost`, names under `.localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, `127.*` and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this. WebRTC and HTTP/3 then go from this machine too, as they do in a browser without rembro.
+`--loopback-only` sends only `localhost`, names under `.localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, 127.0.0.0/8 and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this. WebRTC and HTTP/3 then go from this machine too, as they do in a browser without rembro.
 
 ### The local target
 
