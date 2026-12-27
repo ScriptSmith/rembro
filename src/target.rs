@@ -227,13 +227,13 @@ impl Target {
         }
     }
 
-    /// Whether the target is a container, whose image may have no sh.
-    pub fn is_container(&self) -> bool {
-        match self {
-            Target::Container { .. } | Target::K8s(_) => true,
-            Target::Chain(hops) => hops.last().is_some_and(Target::is_container),
-            _ => false,
-        }
+    /// Whether to run the target's command again to find out why it failed. That is for containers,
+    /// which may have no sh, and not where ssh, or whatever `exec:` runs, may ask for a password or
+    /// the touch of a security key once more.
+    pub fn can_run_again(&self) -> bool {
+        let hops = if let Target::Chain(hops) = self { &hops[..] } else { std::slice::from_ref(self) };
+        matches!(hops.last(), Some(Target::Container { .. } | Target::K8s(_)))
+            && !hops.iter().any(|hop| matches!(hop, Target::Ssh { .. } | Target::Exec { .. }))
     }
 
     /// For a container, a target that runs in a new container on its network, which can have the

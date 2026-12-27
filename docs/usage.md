@@ -90,13 +90,13 @@ A guest that emulates another architecture gets the matching agent when rembro h
 
 ### Containers without a shell
 
-rembro can't start its agent in a container that has no `sh`. A second container on the same network can take its place, and rembro gives the command for `docker:`, `podman:` and `nerdctl:` targets:
+rembro can't start its agent in a container that has no `sh`. For a browser on this machine, a second container on the same network can take its place. When a `docker:`, `podman:` or `nerdctl:` target has no `sh`, rembro's error gives a target that starts one:
 
 ```sh
-rembro "exec:docker run --rm -i --network container:web debian:13"
+rembro "exec:docker run --rm -i --network container:web debian:13" http://localhost:8080
 ```
 
-There, `localhost` is the loopback of `web`, and names resolve as they do in `web`. The files and programs are those of `debian:13`, which Docker downloads the first time, and the second container is deleted when the session ends.
+There, `localhost` is the loopback of `web`, and names resolve as they do in `web`. The files and programs are those of `debian:13`, which Docker downloads the first time, so `--remote`, `rembro run` and `rembro install` don't reach those of `web`. The second container is deleted when the session ends. When `web` restarts, the second container stays in the network that `web` had before, and rembro doesn't notice, so start the session again.
 
 The containers of a Kubernetes pod share its network, so any of them that has a shell will do, such as `k8s:shop/deploy/api/sidecar`.
 
