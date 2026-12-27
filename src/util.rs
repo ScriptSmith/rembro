@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
@@ -201,8 +201,10 @@ pub fn is_executable(p: &Path) -> bool {
 
 /// Ubuntu installs shell scripts that only say to install a snap, which never runs in a container.
 fn is_snap_stub(p: &Path) -> bool {
-    let Ok(head) = fs::read(p).map(|b| b.into_iter().take(1024).collect::<Vec<_>>()) else { return false };
-    if !head.starts_with(b"#!") {
+    let mut head = Vec::new();
+    // A browser's executable can be hundreds of megabytes, so read no more than the start.
+    let read = fs::File::open(p).and_then(|f| f.take(1024).read_to_end(&mut head));
+    if read.is_err() || !head.starts_with(b"#!") {
         return false;
     }
     let text = String::from_utf8_lossy(&head);
@@ -550,6 +552,21 @@ mod tests {
             ["docker", "compose", "exec", "-T", "my app", "x y", "a b"]
         );
         assert!(split_words("'oops").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn snap_stubs() {
+        let dir = mkdtemp(&std::env::temp_dir(), "rembro-test-").unwrap();
+        let script = |name: &str, text: &str| {
+            fs::write(dir.join(name), text).unwrap();
+            dir.join(name)
+        };
+        assert!(is_snap_stub(&script("no-such-snap", "#!/bin/sh\nexec /snap/bin/no-such-snap \"$@\"\n")));
+        assert!(!is_snap_stub(&script("wrapper", "#!/bin/sh\nexec /usr/lib/browser \"$@\"\n")));
+        // It has no end, so this returns only when no more than the start is read.
+        assert!(!is_snap_stub(Path::new("/dev/zero")));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
