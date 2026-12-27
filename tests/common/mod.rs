@@ -87,20 +87,17 @@ impl Sandbox {
 
     /// Starts rembro with these arguments, once `change` has made its own changes to the command.
     pub fn rembro_with(&self, args: &[&str], change: impl FnOnce(&mut Command)) -> Session {
-        let mut cmd = self.command(env!("CARGO_BIN_EXE_rembro"));
-        change(cmd.args(args));
-        self.start(cmd)
+        self.start(env!("CARGO_BIN_EXE_rembro").as_ref(), args, change)
     }
 
     /// Starts a copy of rembro that is at this path.
     pub fn installed(&self, rembro: &Path, args: &[&str]) -> Session {
-        let mut cmd = self.command(rembro);
-        cmd.args(args);
-        self.start(cmd)
+        self.start(rembro, args, |_| ())
     }
 
-    fn start(&self, mut cmd: Command) -> Session {
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    fn start(&self, rembro: &Path, args: &[&str], change: impl FnOnce(&mut Command)) -> Session {
+        let mut cmd = self.command(rembro);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
         // Ctrl-C reaches the tests but not rembro, which has a process group of its own.
         unsafe {
             cmd.pre_exec(|| {
@@ -108,6 +105,7 @@ impl Sandbox {
                 Ok(())
             });
         }
+        change(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let stdout = child.stdout.take().map(Output::read).unwrap_or_default();
         let stderr = child.stderr.take().map(Output::read).unwrap_or_default();
