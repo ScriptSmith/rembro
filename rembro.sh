@@ -90,7 +90,7 @@ if [[ ${browser##*/} == *fox* || ${browser##*/} == *wolf* ]]; then
     network.proxy.socks_version 5 network.proxy.socks_remote_dns true network.proxy.socks5_remote_dns true \
     network.proxy.no_proxies_on '""' network.proxy.allow_hijacking_localhost true network.proxy.failover_direct false \
     network.proxy.allow_bypass false network.trr.mode 5 network.dns.disablePrefetch true network.http.http3.enable false \
-    media.peerconnection.ice.proxy_only true >"$profile/user.js"
+    media.peerconnection.ice.proxy_only true media.peerconnection.ice.obfuscate_host_addresses false >"$profile/user.js"
   "$browser" --profile "$profile" --new-instance "${urls[@]}"
 else
   "$browser" --user-data-dir="$profile" --no-first-run --no-default-browser-check --proxy-bypass-list='<-loopback>' \

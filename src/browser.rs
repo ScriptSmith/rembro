@@ -792,6 +792,9 @@ fn build(p: &Plan) -> Result<Launch, String> {
                         ("network.http.http3.enable", "false".into()),
                         // proxy_only_if_behind_proxy misses the frames that load nothing, such as srcdoc.
                         ("media.peerconnection.ice.proxy_only", "true".into()),
+                        // With no addresses for WebRTC to hide, this only keeps it from asking
+                        // the local network for the .local names that a page gives it.
+                        ("media.peerconnection.ice.obfuscate_host_addresses", "false".into()),
                     ]);
                 }
             }
@@ -1167,8 +1170,10 @@ mod tests {
         let bypass = "\"network.proxy.allow_bypass\", false";
         assert!(has(&proxied, bypass) && has(&loopback, bypass) && !has(&local, bypass));
         // With --loopback-only, WebRTC goes from this machine, as pages' other traffic does.
-        let webrtc = "\"media.peerconnection.ice.proxy_only\", true";
-        assert!(has(&proxied, webrtc) && !has(&loopback, webrtc) && !has(&local, webrtc));
+        for webrtc in ["proxy_only\", true", "obfuscate_host_addresses\", false"] {
+            let pref = format!("\"media.peerconnection.ice.{webrtc}");
+            assert!(has(&proxied, &pref) && !has(&loopback, &pref) && !has(&local, &pref));
+        }
     }
 
     #[test]
