@@ -20,14 +20,43 @@ use std::time::{Duration, Instant};
 pub const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Writes each launch's arguments to a file of its own. The first launch stays running as a
-/// browser does, and later ones exit, as when a browser hands its pages to the running one.
+/// browser does, and later ones exit, as when a browser hands its pages to the running one. It
+/// takes a while to be ready for them, or until there is a file $FAKE_BROWSER_AWAITS, which
+/// shows in its profile as it does for Chromium, or for Firefox under a name with firefox in it.
+/// A launch that comes earlier leaves a file called `early`.
 const FAKE_BROWSER: &str = r#"#!/bin/sh
 n=1
 while ! mkdir "$FAKE_BROWSER_DIR/$n" 2>/dev/null; do n=$((n + 1)); done
+profile= last=
+for arg; do
+  case $arg in --user-data-dir=*) profile=${arg#*=} ;; esac
+  [ "$last" != --profile ] || profile=$arg
+  last=$arg
+done
+first=$FAKE_BROWSER_DIR/1/args
+if [ "$n" -eq 1 ]; then
+  rm -f "$profile/fake-browser-ready"
+elif ! [ -e "$first" ] || { grep -qF -- "$profile" "$first" && ! [ -e "$profile/fake-browser-ready" ]; }; then
+  : >"$FAKE_BROWSER_DIR/$n/early"
+fi
 printf '%s\n' "$@" >"$FAKE_BROWSER_DIR/$n/args.tmp"
 env >"$FAKE_BROWSER_DIR/$n/env"
 mv "$FAKE_BROWSER_DIR/$n/args.tmp" "$FAKE_BROWSER_DIR/$n/args"
-[ "$n" -gt 1 ] || exec sleep 600
+[ "$n" -eq 1 ] || exit 0
+checkpoints='{"profile-after-change":true,"final-ui-startup":true'
+case $0 in *firefox*)
+  ln -sf "127.0.0.1:+$$" "$profile/lock"
+  : >"$profile/.parentlock"
+  printf '%s}' "$checkpoints" >"$profile/sessionCheckpoints.json" ;;
+esac
+sleep 0.3
+while [ -n "$FAKE_BROWSER_AWAITS" ] && ! [ -e "$FAKE_BROWSER_AWAITS" ]; do sleep 0.1; done
+: >"$profile/fake-browser-ready"
+case $0 in
+*firefox*) printf '%s,"sessionstore-windows-restored":true}' "$checkpoints" >"$profile/sessionCheckpoints.json" ;;
+*) ln -sf "$(uname -n)-$$" "$profile/SingletonLock" ;;
+esac
+exec sleep 600
 "#;
 
 pub struct Sandbox {
@@ -45,6 +74,7 @@ impl Sandbox {
         fs::set_permissions(dir.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
         let sandbox = Sandbox { dir };
         sandbox.script("fake-chromium", FAKE_BROWSER);
+        sandbox.script("fake-firefox", FAKE_BROWSER);
         sandbox
     }
 
@@ -194,6 +224,10 @@ impl Session {
 
     /// The pages that every launch so far was given, in order.
     pub fn pages(&self) -> Vec<String> {
+        for n in (2..).take_while(|n| self.browser.join(n.to_string()).exists()) {
+            let early = self.browser.join(n.to_string()).join("early").exists();
+            assert!(!early, "launch {n} came before the browser was ready; rembro said:\n{}", self.stderr.text());
+        }
         (1..)
             .map_while(|n| fs::read_to_string(self.browser.join(n.to_string()).join("args")).ok())
             .flat_map(|args| args.lines().filter(|a| a.starts_with("http")).map(String::from).collect::<Vec<_>>())

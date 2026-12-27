@@ -3,11 +3,12 @@
 
 mod common;
 
+use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -254,4 +255,66 @@ fn a_port_that_closes_connections_is_asked_again() {
     *up.lock().unwrap() = true;
     session.wait_for_page(&format!("http://localhost:{port}"));
     assert!((2..=6).contains(&before), "{before} connections in 5 seconds");
+}
+
+/// Starts rembro with a browser that is ready once the sandbox has a file `start`. In the
+/// meantime, a slow server answers, and then the target opens two pages.
+fn open_early(sandbox: &Sandbox, args: &[&str], browser: &str) -> (Session, Vec<String>) {
+    let (answer, answers) = mpsc::channel::<()>();
+    let answers = Mutex::new(answers);
+    let slow = listen(0, move |s| {
+        let _ = answers.lock().unwrap().recv();
+        answer_after(Duration::ZERO)(s);
+    })
+    .port();
+    let browser = sandbox.path(browser);
+    let ports = slow.to_string();
+    let args = [args, &["--browser", browser.to_str().unwrap(), "--ports", &ports, "exec:env"]].concat();
+    let session = sandbox.rembro_with(&args, |cmd| {
+        // No X server has this number, and none is needed.
+        cmd.env("FAKE_BROWSER_AWAITS", sandbox.path("start")).env("DISPLAY", ":59999");
+    });
+    session.launch(1);
+    drop(answer);
+    session.stderr.wait_for("which now answers in");
+    let urls = [&format!("http://localhost:{slow}"), "http://localhost:1/first", "http://localhost:1/second"];
+    for url in &urls[1..] {
+        let open = sandbox.path("cache/rembro/bin/rembro-open");
+        assert!(sandbox.command(open).arg(url).status().unwrap().success());
+    }
+    (session, urls.map(String::from).to_vec())
+}
+
+#[test]
+fn pages_wait_for_the_browser() {
+    for browser in ["fake-chromium", "fake-firefox"] {
+        for args in [&[][..], &["--remote", "--no-audio"]] {
+            let sandbox = Sandbox::new();
+            let (session, urls) = open_early(&sandbox, args, browser);
+            fs::write(sandbox.path("start"), "").unwrap();
+            let launched = session.launch(2);
+            let pages: Vec<&String> = launched.iter().filter(|a| a.starts_with("http")).collect();
+            assert_eq!(pages, urls.iter().collect::<Vec<_>>(), "{browser} {args:?}");
+            assert_eq!(session.pages().len(), urls.len());
+        }
+    }
+}
+
+#[test]
+fn a_session_ends_while_pages_wait() {
+    let sandbox = Sandbox::new();
+    let (mut session, _) = open_early(&sandbox, &[], "fake-chromium");
+    session.signal("TERM");
+    assert_eq!(session.exit().code(), Some(128 + 15));
+    assert!(session.pages().is_empty(), "{:?}", session.pages());
+
+    let sandbox = Sandbox::new();
+    let (mut session, _) = open_early(&sandbox, &[], "fake-firefox");
+    for pid in processes(sandbox.path("fake-firefox").to_str().unwrap()) {
+        if pid != session.child.id() {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+    }
+    assert_eq!(session.exit().code(), Some(128 + 15));
+    assert!(session.pages().is_empty(), "{:?}", session.pages());
 }

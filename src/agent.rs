@@ -355,6 +355,7 @@ impl Agent {
                     directory: claimed.directory,
                 })
             }
+            Call::TakesPages { profile, family } => json!(profile::takes_pages(&self.path(&profile)?, family)),
             Call::SaveFirefox { path, keys } => {
                 let restore = profile::save_firefox(&self.path(&path)?, &keys)?;
                 self.restores.lock().unwrap().push(restore);

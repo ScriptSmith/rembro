@@ -258,6 +258,8 @@ Where the pages open depends on the mode:
 - With `--headless`, rembro opens them in Chromium through its debugging endpoint. Headless Firefox can't open them, so there `rembro-open` fails ([Letting a program drive the browser](#letting-a-program-drive-the-browser)).
 - With `rembro run`, rembro starts `rembro TARGET URL` on this machine for the first one, and later pages go to that browser. Its profile is temporary unless `REMBRO_PROFILE` names one.
 
+Pages that come while the browser is starting wait until it can take them, which is two seconds after it was started at the earliest. A tab for a server that answers late waits in the same way.
+
 ## Letting a program drive the browser
 
 `--debug` exposes the browser's debugging endpoint inside the target, on `127.0.0.1:9222` (or a free port if 9222 is taken), and opens a page that shows how to connect in the first tab:

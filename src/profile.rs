@@ -74,6 +74,26 @@ pub fn in_use(profile: &Path, family: Family) -> bool {
     lock.exists() && fs::OpenOptions::new().write(true).open(&lock).is_err()
 }
 
+/// Whether the browser that has the profile open takes pages from a second launch. One that
+/// comes earlier can take a Chromium profile from the first launch, or have Firefox say that it
+/// is running but not responding.
+pub fn takes_pages(profile: &Path, family: Family) -> bool {
+    in_use(profile, family) && (family != Family::Firefox || windows_restored(profile))
+}
+
+/// Whether Firefox has opened its windows, which it does last, and well after it has locked the
+/// profile. The file that says so stays when Firefox exits, but every start renews its lock.
+fn windows_restored(profile: &Path) -> bool {
+    let checkpoints = profile.join("sessionCheckpoints.json");
+    let lock = profile.join(if cfg!(windows) { "parent.lock" } else { ".parentlock" });
+    let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
+    modified(&checkpoints) >= modified(&lock)
+        && fs::read(&checkpoints)
+            .ok()
+            .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
+            .is_some_and(|c| c["sessionstore-windows-restored"] == true)
+}
+
 /// A profile directory that a session is to use.
 pub struct Claimed {
     pub path: PathBuf,

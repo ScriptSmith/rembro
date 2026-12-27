@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::browser::{self, Edit, Family, Gui, Net, Plan, Resolved};
 use crate::cli::{Browse, DisplayArg, GuiOpts, ProfileArg};
-use crate::host::{self, Conn, Endpoint, HostEvent, Limiter, PULSE_ID, Session, WAYLAND_ID, X11_ID};
+use crate::host::{self, Conn, Endpoint, HostEvent, Limiter, PULSE_ID, Pages, Session, WAYLAND_ID, X11_ID};
 use crate::local::TempDir;
 use crate::mux::Sock;
 use crate::output::{Lines, Sink};
@@ -558,31 +558,42 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         sinks = announce_banner(sinks);
     }
     let proc = spawn(launch.argv, launch.env, launch.unset, Some(sinks))?;
-    if let Some(port) = debug_port
-        && !launch.later.is_empty()
-    {
-        open_later(s, port, launch.later);
-    }
+    let mut pages = Pages::new(launch.later);
+    let (conn, dir, family, headless) = (s.conn.clone(), profile.clone(), browser.family, b.headless);
+    s.await_browser(headless, move || match family {
+        Family::Chromium if headless => {
+            let listening = conn.call::<Vec<u16>>(&Call::Listening).unwrap_or_default();
+            debug_port.is_some_and(|p| listening.contains(&p))
+        }
+        Family::Chromium | Family::Firefox if !headless => {
+            conn.call(&Call::TakesPages { profile: dir.clone(), family }).unwrap_or(false)
+        }
+        _ => true,
+    });
     // Opens more pages by starting the browser again, which hands them to the running one.
     // Headless browsers take no such hand-off.
-    let open = |url: &str| {
+    let open = |urls: Vec<String>| {
+        if urls.is_empty() {
+            return;
+        }
+        let list = urls.join(" ");
         if s.verbose {
-            eprintln!("rembro: opening {url}");
+            eprintln!("rembro: opening {list}");
         }
         if let Some(why) = &closed {
-            eprintln!("rembro: {url} stays closed, since {why}");
+            eprintln!("rembro: {list} stays closed, since {why}");
             return;
         }
         if b.headless
             && let Some(port) = debug_port
         {
-            open_later(s, port, vec![url.to_string()]);
+            open_later(s, port, urls);
             return;
         }
-        if let Ok(l) = launch_for(&[url.to_string()], false)
+        if let Ok(l) = launch_for(&urls, false)
             && let Err(e) = spawn(l.argv, l.env, l.unset, None)
         {
-            eprintln!("rembro: could not open {url}: {e}");
+            eprintln!("rembro: could not open {list}: {e}");
         }
     };
     if watching {
@@ -604,13 +615,14 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             }
             Ok(HostEvent::Agent(Event::Open { url })) => {
                 if limiter.allow() {
-                    open(&url);
+                    open(pages.add(url));
                 }
             }
             Ok(HostEvent::NewServer(url)) => {
                 eprintln!("rembro: opening {url}, which now answers in {}", s.label);
-                open(&url);
+                open(pages.add(url));
             }
+            Ok(HostEvent::BrowserReady) => open(pages.release()),
             Ok(HostEvent::Signal(sig)) => {
                 host::wait_exit(
                     s,

@@ -43,6 +43,8 @@ pub enum HostEvent {
     DebugPort(u16),
     /// The port watcher found another HTTP server.
     NewServer(String),
+    /// The browser takes more pages now, as `Session::await_browser` found.
+    BrowserReady,
     Reconnected(Box<Link>),
 }
 
@@ -394,6 +396,25 @@ impl Session {
         });
     }
 
+    /// Waits in the background until `ready` says that the browser that just started takes more
+    /// pages. A `HostEvent::BrowserReady` follows.
+    pub fn await_browser(&self, headless: bool, ready: impl Fn() -> bool + Send + 'static) {
+        let (tx, stop) = (self.sender.clone(), self.stopping.clone());
+        thread::spawn(move || {
+            let started = Instant::now();
+            // Not every browser can be seen to start, and it is a while until it handles pages.
+            let least = Duration::from_secs(if headless { 0 } else { 2 });
+            // A browser that rembro can't read gets its pages in the end too.
+            while started.elapsed() < Duration::from_secs(60) && (started.elapsed() < least || !ready()) {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            let _ = tx.send(HostEvent::BrowserReady);
+        });
+    }
+
     /// Swaps in a new connection from `reconnect`.
     pub fn install(&self, link: Box<Link>) {
         self.reconnecting.set(false);
@@ -553,6 +574,31 @@ pub fn take_urls(s: &Session, headless: bool, closed: Option<String>) -> Result<
 pub fn takes_no_pages(b: &Browse, browser: &Resolved) -> Option<String> {
     (b.headless && browser.family != Family::Chromium)
         .then(|| format!("headless {} takes no more pages once it has started", browser.name))
+}
+
+/// The pages to open in the running browser. They wait here until it is ready for them.
+pub struct Pages {
+    ready: bool,
+    waiting: Vec<String>,
+}
+
+impl Pages {
+    /// Pages that wait from the start.
+    pub fn new(waiting: Vec<String>) -> Pages {
+        Pages { ready: false, waiting }
+    }
+
+    /// Adds a page, and returns those to open now.
+    pub fn add(&mut self, url: String) -> Vec<String> {
+        self.waiting.push(url);
+        if self.ready { std::mem::take(&mut self.waiting) } else { Vec::new() }
+    }
+
+    /// Returns the pages that waited for the browser, which is ready.
+    pub fn release(&mut self) -> Vec<String> {
+        self.ready = true;
+        std::mem::take(&mut self.waiting)
+    }
 }
 
 /// Limits how often programs in the target can open pages. The agent allows ten in ten seconds,

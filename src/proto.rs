@@ -89,6 +89,11 @@ pub enum Call {
         family: Family,
         target: String,
     },
+    /// Whether the browser that has the profile open takes pages from a second launch yet.
+    TakesPages {
+        profile: String,
+        family: Family,
+    },
     /// Saves the user.js and the prefs named in `keys` of a Firefox profile that rembro did not
     /// create, before rembro changes them, and puts them back when the agent exits.
     SaveFirefox {
