@@ -251,8 +251,8 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
     if debug.is_some() && s.target != Target::Local {
         eprintln!(
             "rembro: the browser runs on this machine, so programs in {} that drive it can read and write your files, \
-             reach servers on this machine's 127.0.0.1, and use its camera and microphone; use --remote to keep it \
-             inside the target",
+             reach servers that this machine can, such as those on its 127.0.0.1, and use its camera and \
+             microphone; use --remote to keep it inside the target",
             s.label
         );
     }

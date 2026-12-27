@@ -244,7 +244,7 @@ With `--debug`, rembro starts Chromium with four flags that Playwright also pass
 
 `--headless` runs the browser with no window, for when nobody needs to watch it. It needs `--debug`, and works with Chromium and Firefox. rembro prints how to connect, and doesn't open the tab that shows it. Headless Chromium gets `--mute-audio`, and Playwright's `--blink-settings` so that pages see a mouse and lay out as they would on a desktop. It accepts only one page on its command line, so rembro opens the others through its debugging endpoint. Headless Firefox opens the pages it starts with but no more after that: a second launch can't hand it pages, and the program driving it holds the one WebDriver BiDi session that Firefox allows. rembro therefore doesn't watch for new servers with headless Firefox. A headless browser runs until you stop rembro, and with `--remote` the target needs no display.
 
-Without `--remote`, the browser runs on this machine, so a program in the target that drives it can read and write your files, reach servers on this machine's 127.0.0.1, and use its camera and microphone. [Security](security.md#debugging) has the details.
+Without `--remote`, the browser runs on this machine, so a program in the target that drives it can read and write your files, reach servers that this machine can, such as those on its 127.0.0.1, and use its camera and microphone. [Security](security.md#debugging) has the details.
 
 ### Looking like an ordinary browser
 

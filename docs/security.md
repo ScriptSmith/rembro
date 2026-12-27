@@ -22,7 +22,7 @@ Without `--remote`, the browser runs on this machine, and a program in the targe
 
 - Read any file the browser can, through `file://` URLs, and the profile's cookies.
 - Write files, since the debugging protocol chooses where downloads go. A file in a directory such as `~/.config/autostart` runs the next time you log in, so this amounts to running programs as you.
-- Open servers that listen on this machine's 127.0.0.1, in a browser context that goes around rembro's proxy.
+- Open servers that this machine can reach, in a browser context that goes around rembro's proxy. In Chromium those are the ones on its 127.0.0.1. In Firefox, and in any browser with `--loopback-only`, they include others on this machine's networks.
 - Record from the camera and microphone, since the debugging protocol can grant a page the permission without asking you.
 
 rembro prints a warning that says so, and doesn't prevent any of it. If you don't trust the target, use `--remote --debug`, which keeps the browser and its endpoint inside the target.
