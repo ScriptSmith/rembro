@@ -322,6 +322,27 @@ fn pages_wait_for_the_browser() {
     }
 }
 
+/// The sessions that `rembro run` starts for two links share a profile in this way.
+#[test]
+fn a_second_session_waits_for_the_first_ones_browser() {
+    for browser in ["fake-chromium", "fake-firefox"] {
+        let sandbox = Sandbox::new();
+        let path = sandbox.path(browser);
+        let start = |url| {
+            let args = ["--browser", path.to_str().unwrap(), "--profile", "work", "exec:env", url];
+            sandbox.rembro_with(&args, |cmd| {
+                cmd.env("FAKE_BROWSER_AWAITS", sandbox.path("start"));
+            })
+        };
+        let first = start("http://localhost:1/first");
+        first.launch(1);
+        let second = start("http://localhost:1/second");
+        second.stderr.wait_for("to start its browser");
+        fs::write(sandbox.path("start"), "").unwrap();
+        first.wait_for_page("http://localhost:1/second");
+    }
+}
+
 #[test]
 fn a_session_ends_while_pages_wait() {
     let sandbox = Sandbox::new();

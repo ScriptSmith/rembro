@@ -82,16 +82,21 @@ pub fn takes_pages(profile: &Path, family: Family) -> bool {
 }
 
 /// Whether Firefox has opened its windows, which it does last, and well after it has locked the
-/// profile. The file that says so stays when Firefox exits, but every start renews its lock.
+/// profile. The file that says so stays when Firefox exits, but every start renews its lock. One
+/// that has been open for a while is taken to have them, whatever the file says.
 fn windows_restored(profile: &Path) -> bool {
     let checkpoints = profile.join("sessionCheckpoints.json");
     let lock = profile.join(if cfg!(windows) { "parent.lock" } else { ".parentlock" });
     let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
-    modified(&checkpoints) >= modified(&lock)
-        && fs::read(&checkpoints)
-            .ok()
-            .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
-            .is_some_and(|c| c["sessionstore-windows-restored"] == true)
+    let restored = || {
+        modified(&checkpoints) >= modified(&lock)
+            && fs::read(&checkpoints)
+                .ok()
+                .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
+                .is_some_and(|c| c["sessionstore-windows-restored"] == true)
+    };
+    let open_for = modified(&lock).and_then(|t| t.elapsed().ok());
+    open_for.is_some_and(|t| t > Duration::from_secs(30)) || restored()
 }
 
 /// A profile directory that a session is to use.
@@ -106,7 +111,7 @@ pub struct Claimed {
 }
 
 /// Creates the profile at `path` if it does not exist, and marks it as this session's. When
-/// another rembro session has it and has not started its browser yet, waits for that browser,
+/// another rembro session has it and its browser doesn't take pages yet, waits for that browser,
 /// so that this session hands it the pages rather than starting a second browser that could
 /// take the profile from it.
 pub fn claim(path: &Path, family: Family, target: &str) -> Result<Claimed, String> {
@@ -125,10 +130,11 @@ fn claim_within(path: &Path, family: Family, target: &str, wait: Duration, creat
     let mut told = false;
     let claimed = |busy, mark| Claimed { path: path.to_path_buf(), busy, mark, directory: None };
     loop {
-        if in_use(path, family) {
+        let open = in_use(path, family);
+        if open && (takes_pages(path, family) || started.elapsed() >= wait) {
             return Ok(claimed(true, None));
         }
-        if create {
+        if create && !open {
             let new = fs::read_dir(path).map(|mut d| d.next().is_none()).unwrap_or(true);
             if let Some(parent) = path.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -140,7 +146,7 @@ fn claim_within(path: &Path, family: Family, target: &str, wait: Duration, creat
         } else if !path.is_dir() {
             return Err(format!("there is no profile at {}", path.display()));
         }
-        if let Some(mark) = SessionMark::claim(path, target) {
+        if !open && let Some(mark) = SessionMark::claim(path, target) {
             return Ok(claimed(false, Some(mark)));
         }
         // Only Chromium's and Firefox's browsers can be seen to start.
