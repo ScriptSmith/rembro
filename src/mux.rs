@@ -156,6 +156,8 @@ struct Chan {
     unacked: AtomicU32,
     /// Whether we sent EOF, and whether we received it.
     eofs: Mutex<(bool, bool)>,
+    /// Whether EOF has come, even if it still waits in the inbox.
+    ended: AtomicBool,
     /// What the channel is joined to here, unless `send_stream` reads something else into it.
     sock: Option<Sock>,
 }
@@ -380,6 +382,7 @@ impl Mux {
             inbox: tx,
             unacked: AtomicU32::new(0),
             eofs: Mutex::new((false, false)),
+            ended: AtomicBool::new(false),
             sock: sock.map(Sock::try_clone).transpose().map_err(|e| format!("other: {e}"))?,
         });
         self.chans.lock().unwrap().insert(id, chan.clone());
@@ -553,7 +556,8 @@ impl Mux {
                 DATA => {
                     if let Some(c) = self.chan(id) {
                         let pending = c.unacked.fetch_add(len as u32, Ordering::Relaxed) as usize + len;
-                        if pending > WINDOW_SIZE as usize {
+                        // Empty frames would fill the inbox without using up the window.
+                        if pending > WINDOW_SIZE as usize || len == 0 || c.ended.load(Ordering::Relaxed) {
                             self.close_chan(id, true);
                         } else {
                             let _ = c.inbox.send(Inbound::Data(payload));
@@ -562,7 +566,11 @@ impl Mux {
                 }
                 EOF => {
                     if let Some(c) = self.chan(id) {
-                        let _ = c.inbox.send(Inbound::Eof);
+                        if c.ended.swap(true, Ordering::Relaxed) {
+                            self.close_chan(id, true);
+                        } else {
+                            let _ = c.inbox.send(Inbound::Eof);
+                        }
                     }
                 }
                 CLOSE => self.close_chan(id, false),
@@ -606,6 +614,67 @@ fn write_frames(writer: impl Write, rx: Receiver<Vec<u8>>) {
         }
         if w.flush().is_err() {
             return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Joins every channel to one end of a pair, and keeps the other without reading it.
+    struct Keep(Mutex<Vec<Sock>>);
+
+    impl Handler for Keep {
+        fn call(&self, _mux: &Arc<Mux>, _call: Value) -> Result<Value, String> {
+            Err(String::new())
+        }
+
+        fn open(&self, _mux: &Arc<Mux>, _target: Value) -> Result<Sock, String> {
+            let (a, b) = Sock::pair().map_err(|e| e.to_string())?;
+            self.0.lock().unwrap().push(b);
+            Ok(a)
+        }
+
+        fn event(&self, _event: Value) {}
+
+        fn closed(&self) {}
+    }
+
+    fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+        [&[kind], &1u32.to_be_bytes()[..], &(payload.len() as u32).to_be_bytes(), payload].concat()
+    }
+
+    /// Opens a channel, sends `frames` on it, and returns the kinds of the frames that come back,
+    /// up to the first of kind `last`.
+    fn answers(frames: &[Vec<u8>], last: u8) -> Vec<u8> {
+        let (mut peer, ours) = Sock::pair().unwrap();
+        peer.set_timeout(Some(Duration::from_secs(30)));
+        let keep = Arc::new(Keep(Mutex::default()));
+        let _mux = Mux::start(ours.try_clone().unwrap(), ours, keep.clone(), false);
+        let mut kinds = Vec::new();
+        peer.write_all(&frame(OPEN, b"{}")).unwrap();
+        while kinds.last() != Some(&last) {
+            let mut hdr = [0u8; 9];
+            peer.read_exact(&mut hdr).unwrap();
+            let len = u32::from_be_bytes(hdr[5..9].try_into().unwrap());
+            peer.read_exact(&mut vec![0; len as usize]).unwrap();
+            kinds.push(hdr[0]);
+            if kinds == [OPEN_OK] {
+                peer.write_all(&frames.concat()).unwrap();
+            }
+        }
+        kinds
+    }
+
+    #[test]
+    fn what_a_channel_takes() {
+        let data = |len: usize| frame(DATA, &vec![b'x'; len]);
+        assert_eq!(answers(&[data(5), frame(EOF, &[])], WINDOW), [OPEN_OK, WINDOW]);
+        // More than the window, while nobody reads.
+        answers(&vec![data(CHUNK); 3 * WINDOW_SIZE as usize / CHUNK], CLOSE);
+        for frames in [vec![data(0)], vec![frame(EOF, &[]); 2], vec![frame(EOF, &[]), data(5)]] {
+            assert_eq!(answers(&frames, CLOSE), [OPEN_OK, CLOSE]);
         }
     }
 }
