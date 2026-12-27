@@ -220,13 +220,14 @@ fn connect_debugger(s: &Session, family: Family, profile: &Path, port: u16, targ
 fn prepare_target(
     b: &Browse,
     s: &Session,
+    closed: Option<String>,
     debug: Option<Option<u16>>,
     previous: Option<u16>,
 ) -> Result<Option<u16>, String> {
     if b.target_proxy {
         s.call::<serde_json::Value>(&Call::Configure { target_proxy: true })?;
     }
-    host::take_urls(s, b.headless)?;
+    host::take_urls(s, b.headless, closed)?;
     match debug {
         Some(requested) => {
             let port = requested.or(previous).unwrap_or(9222);
@@ -368,7 +369,8 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
     if debug.is_some() {
         s.forward(DEBUG_ID, Endpoint::Pending("the browser is still starting"));
     }
-    let mut target_debug = prepare_target(b, s, debug, None)?;
+    let closed = host::takes_no_pages(b, &browser);
+    let mut target_debug = prepare_target(b, s, closed.clone(), debug, None)?;
     let mut urls = b.urls.clone();
     let mut seen = None;
     let exclude: Vec<u16> = target_debug.into_iter().collect();
@@ -507,15 +509,12 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         if s.verbose {
             eprintln!("rembro: opening {url}");
         }
+        if let Some(why) = &closed {
+            eprintln!("rembro: {url} stays closed, since {why}");
+            return;
+        }
         if b.headless {
-            if browser.family == Family::Chromium {
-                open_later(&profile, vec![url.to_string()]);
-            } else {
-                eprintln!(
-                    "rembro: headless {} takes no more pages once it has started, so {url} stays closed",
-                    browser.name
-                );
-            }
+            open_later(&profile, vec![url.to_string()]);
             return;
         }
         let result = launch_for(&[url.to_string()], false).and_then(|l| spawn(&l.argv, &l.env, &l.unset, !s.verbose));
@@ -548,7 +547,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             }
             Ok(HostEvent::Reconnected(link)) => {
                 s.install(link);
-                match prepare_target(b, s, debug, target_debug) {
+                match prepare_target(b, s, closed.clone(), debug, target_debug) {
                     Ok(port) => {
                         if port != target_debug
                             && let Some(p) = port

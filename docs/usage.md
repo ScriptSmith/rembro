@@ -222,7 +222,7 @@ Where the pages open depends on the mode:
 
 - When the browser runs here, they open as new tabs.
 - With `--remote`, rembro starts the browser in the target again, which hands the pages to the running one. This can fail with Firefox on Wayland (see [Limitations](#limitations)).
-- With `--headless`, rembro opens them in Chromium through its debugging endpoint. Headless Firefox can't open them ([Letting a program drive the browser](#letting-a-program-drive-the-browser)).
+- With `--headless`, rembro opens them in Chromium through its debugging endpoint. Headless Firefox can't open them, so there `rembro-open` fails ([Letting a program drive the browser](#letting-a-program-drive-the-browser)).
 - With `rembro run`, rembro starts `rembro TARGET URL` on this machine for the first one, and later pages go to that browser. Its profile is temporary unless `REMBRO_PROFILE` names one.
 
 ## Letting a program drive the browser

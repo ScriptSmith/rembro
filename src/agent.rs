@@ -311,7 +311,9 @@ impl Agent {
                 Value::Null
             }
             Call::Stat { path } => json!(fs::metadata(self.path(&path)?).ok().map(|m| m.len())),
-            Call::Shim { session, headless } => json!(self.shim(mux, session, headless)?.to_string_lossy()),
+            Call::Shim { session, headless, closed } => {
+                json!(self.shim(mux, session, headless, closed)?.to_string_lossy())
+            }
             Call::ExtraCas => json!(extra_cas()),
             Call::Capture { argv, timeout_ms } => json!(capture(&argv, Duration::from_millis(timeout_ms))?),
             Call::Profile { profile, family, target } => {
@@ -363,7 +365,13 @@ impl Agent {
     }
 
     /// Listens for the URLs that the BROWSER and xdg-open commands send, and writes the commands.
-    fn shim(self: &Arc<Self>, mux: &Arc<Mux>, session: String, headless: bool) -> Result<PathBuf, String> {
+    fn shim(
+        self: &Arc<Self>,
+        mux: &Arc<Mux>,
+        session: String,
+        headless: bool,
+        closed: Option<String>,
+    ) -> Result<PathBuf, String> {
         let mut shim = self.shim.lock().unwrap();
         if let Some((bin, _)) = &*shim {
             return Ok(bin.clone());
@@ -380,8 +388,8 @@ impl Agent {
         let (me, mux) = (self.clone(), mux.clone());
         thread::spawn(move || {
             for s in l.incoming().flatten() {
-                let (me, mux, session) = (me.clone(), mux.clone(), session.clone());
-                thread::spawn(move || me.answer(&mux, s, &session));
+                let (me, mux, session, closed) = (me.clone(), mux.clone(), session.clone(), closed.clone());
+                thread::spawn(move || me.answer(&mux, s, &session, closed.as_deref()));
             }
         });
 
@@ -406,7 +414,7 @@ impl Agent {
 
     /// Answers one line on the socket: a URL to open, or from this session's next agent, a
     /// request to exit.
-    fn answer(self: &Arc<Self>, mux: &Arc<Mux>, s: UnixStream, session: &str) {
+    fn answer(self: &Arc<Self>, mux: &Arc<Mux>, s: UnixStream, session: &str, closed: Option<&str>) {
         let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
         let mut line = Vec::new();
         let _ = io::BufReader::new(&s).take(8193).read_until(b'\n', &mut line);
@@ -419,6 +427,8 @@ impl Agent {
             return;
         } else if !util::is_web_url(&line) {
             "only http and https URLs can be opened\n"
+        } else if let Some(why) = closed {
+            &format!("the page stays closed, since {why}\n")
         } else if !self.limiter.lock().unwrap().allow() {
             "the page stays closed, since rembro opens at most ten in ten seconds\n"
         } else {

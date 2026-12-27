@@ -61,11 +61,12 @@ pub enum Call {
     },
     /// Listens for URLs from the target's BROWSER and xdg-open, and returns the directory
     /// that holds those commands. Programs that rembro did not start use a `headless` session
-    /// only when there is no other. First ends the agent that the same `session` had on an earlier
-    /// connection, if it still runs.
+    /// only when there is no other. Where the browser takes no pages, `closed` says why. First ends
+    /// the agent that the same `session` had on an earlier connection, if it still runs.
     Shim {
         session: String,
         headless: bool,
+        closed: Option<String>,
     },
     /// The CA certificates added to the target's trust store, as (source, PEM text).
     ExtraCas,

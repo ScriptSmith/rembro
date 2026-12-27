@@ -514,14 +514,21 @@ pub fn watch_ports(s: &Session, spec: PortSpec, exclude: Vec<u16>, seen: Option<
 
 /// Lets programs in the target open pages here. Nothing else in the session needs that, so where
 /// it can't be set up, the session goes on without it.
-pub fn take_urls(s: &Session, headless: bool) -> Result<(), String> {
-    match s.call::<String>(&Call::Shim { session: s.id.clone(), headless }) {
+pub fn take_urls(s: &Session, headless: bool, closed: Option<String>) -> Result<(), String> {
+    match s.call::<String>(&Call::Shim { session: s.id.clone(), headless, closed }) {
         Err(e) if !s.conn.mux().is_closed() => {
             eprintln!("rembro: programs in {} can't open pages here: {e}", s.label);
             Ok(())
         }
         result => result.map(|_| ()),
     }
+}
+
+/// Why a browser takes no more pages, if it doesn't. A headless one takes none from being started
+/// again, which is how the others get them, but Chromium takes them through its debugging endpoint.
+pub fn takes_no_pages(b: &Browse, browser: &Resolved) -> Option<String> {
+    (b.headless && browser.family != Family::Chromium)
+        .then(|| format!("headless {} takes no more pages once it has started", browser.name))
 }
 
 /// Limits how often programs in the target can open pages. The agent allows ten in ten seconds,

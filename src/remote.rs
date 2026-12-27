@@ -418,7 +418,8 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         stealth::check_webgl(s, browser.family, gui_kind, &b.browser_args);
     }
     let started = Instant::now();
-    host::take_urls(s, b.headless)?;
+    let closed = host::takes_no_pages(b, &browser);
+    host::take_urls(s, b.headless, closed.clone())?;
 
     let Opened { path: profile, busy, directory } = profile_dir(b, s, &browser)?;
     let temporary = !matches!(b.profile_arg(), ProfileArg::Kept(_));
@@ -551,14 +552,14 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         if s.verbose {
             eprintln!("rembro: opening {url}");
         }
-        if b.headless {
-            match debug_port {
-                Some(port) if browser.family == Family::Chromium => open_later(s, port, vec![url.to_string()]),
-                _ => eprintln!(
-                    "rembro: headless {} takes no more pages once it has started, so {url} stays closed",
-                    browser.name
-                ),
-            }
+        if let Some(why) = &closed {
+            eprintln!("rembro: {url} stays closed, since {why}");
+            return;
+        }
+        if b.headless
+            && let Some(port) = debug_port
+        {
+            open_later(s, port, vec![url.to_string()]);
             return;
         }
         if let Ok(l) = launch_for(&[url.to_string()], false)

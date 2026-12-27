@@ -417,6 +417,27 @@ fn rembro_open_fails_for_the_pages_that_stay_closed() {
 }
 
 #[test]
+fn rembro_open_fails_when_the_browser_takes_no_pages() {
+    let sandbox = Sandbox::new();
+    let firefox = sandbox.path("firefox");
+    symlink(sandbox.path("fake-chromium"), &firefox).unwrap();
+    for remote in [None, Some("--remote")] {
+        let debug = format!("--debug={}", free_port());
+        let args = ["--headless", &debug, "--ports", "none", "exec:env", "http://localhost:1"];
+        let args: Vec<_> = remote.into_iter().chain(args).collect();
+        let session = sandbox.rembro_with(&args, |cmd| {
+            let _ = fs::remove_dir_all(sandbox.path("browser/1"));
+            cmd.env("REMBRO_BROWSER", &firefox);
+        });
+        session.launch(1);
+        let output = rembro_open(&sandbox, "http://localhost:1/a");
+        assert_eq!(output.status.code(), Some(1), "{}", session.stderr.text());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("stays closed, since headless firefox takes no more pages"), "{said}");
+    }
+}
+
+#[test]
 fn the_xdg_open_command_keeps_a_refused_page_from_the_targets_own() {
     let sandbox = Sandbox::new();
     let mut session = sandbox.rembro(&["run", "--display", "none", "exec:env", "true"]);
