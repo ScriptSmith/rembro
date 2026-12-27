@@ -34,8 +34,11 @@ pub enum Call {
         addr: Addr,
     },
     Listening,
-    ProbeHttp {
-        ports: Vec<u16>,
+    /// Finds out what answers on a port of the target's loopback, and returns an `Answer`. A
+    /// server that accepts the connection gets `wait_ms` to say something.
+    Probe {
+        port: u16,
+        wait_ms: u64,
     },
     /// Whether nothing listens on 127.0.0.1:PORT and no other rembro session in the target
     /// has reserved it. A free port stays reserved for this session.
@@ -92,6 +95,22 @@ pub enum Call {
         path: String,
         keys: Vec<String>,
     },
+}
+
+/// What a `Call::Probe` found.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Http,
+    /// Something else, such as an SSH server's banner.
+    Other,
+    /// Nothing, though the connection stayed open.
+    Silent,
+    /// Refused the connection, or dropped it without reading the request, as Docker's proxy
+    /// does until the server in the container listens.
+    Refused,
+    /// Read the request and closed the connection, as databases do.
+    HungUp,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

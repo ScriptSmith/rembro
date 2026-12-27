@@ -1,7 +1,7 @@
 //! rembro's side of a session: the agent connection, forwards, signals and shared steps.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 #[cfg(unix)]
@@ -41,7 +41,7 @@ pub enum HostEvent {
     BrowserExited(Option<i32>, Option<i32>),
     /// The target's debugging port, which a reconnect could not have at first.
     DebugPort(u16),
-    /// The port watcher found a new HTTP server.
+    /// The port watcher found another HTTP server.
     NewServer(String),
     Reconnected(Box<Link>),
 }
@@ -534,74 +534,6 @@ pub fn run(mut cli: Cli) -> Result<i32, String> {
 /// what follows from that is no error of the session's.
 fn ended(result: Result<i32, String>) -> Result<i32, String> {
     signalled().map_or(result, |sig| Ok(128 + sig))
-}
-
-/// URLs for the HTTP servers listening on the target's loopback, and the ports seen.
-pub fn server_urls(s: &Session, spec: &PortSpec, exclude: &[u16]) -> Result<(Vec<String>, Vec<u16>), String> {
-    if spec.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let listening: Vec<u16> = s.call(&Call::Listening)?;
-    let ports: Vec<u16> = listening.iter().copied().filter(|p| spec.contains(*p) && !exclude.contains(p)).collect();
-    let http: Vec<u16> = if ports.is_empty() { Vec::new() } else { s.call(&Call::ProbeHttp { ports })? };
-    if http.is_empty() {
-        eprintln!("rembro: no HTTP servers are listening on {}'s loopback", s.label);
-    }
-    Ok((http.into_iter().map(|p| format!("http://localhost:{p}")).collect(), listening))
-}
-
-/// Whether to open servers that start later: by default when no URL is given, but never in
-/// headless Firefox, which takes no more pages once it has started.
-pub fn can_watch(b: &Browse, browser: &Resolved) -> bool {
-    if b.headless && browser.family == Family::Firefox {
-        if b.watch {
-            eprintln!(
-                "rembro: headless {} takes no more pages once it has started, so --watch does nothing",
-                browser.name
-            );
-        }
-        return false;
-    }
-    b.watching()
-}
-
-/// Polls the target for new listening ports, and reports those that answer HTTP.
-/// `seen` holds the ports that were listening at the start; None fetches them now.
-pub fn watch_ports(s: &Session, spec: PortSpec, exclude: Vec<u16>, seen: Option<Vec<u16>>) {
-    if spec.is_empty() {
-        return;
-    }
-    let seen = match seen {
-        Some(seen) => seen,
-        None => s.call(&Call::Listening).unwrap_or_default(),
-    };
-    let (conn, tx, stop) = (s.conn.clone(), s.sender.clone(), s.stopping.clone());
-    thread::spawn(move || {
-        let mut seen: HashSet<u16> = seen.into_iter().collect();
-        // New ports that did not answer HTTP yet, with when they were first seen.
-        let mut pending: HashMap<u16, Instant> = HashMap::new();
-        while !stop.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_secs(2));
-            let Ok(listening) = conn.call::<Vec<u16>>(&Call::Listening) else { continue };
-            for p in listening {
-                if !seen.contains(&p) && spec.contains(p) && !exclude.contains(&p) {
-                    pending.entry(p).or_insert_with(Instant::now);
-                }
-                seen.insert(p);
-            }
-            if pending.is_empty() {
-                continue;
-            }
-            let ports: Vec<u16> = pending.keys().copied().collect();
-            let Ok(http) = conn.call::<Vec<u16>>(&Call::ProbeHttp { ports }) else { continue };
-            for p in http {
-                pending.remove(&p);
-                let _ = tx.send(HostEvent::NewServer(format!("http://localhost:{p}")));
-            }
-            // Give a server 20 seconds to start answering before giving up on it.
-            pending.retain(|_, since| since.elapsed() < Duration::from_secs(20));
-        }
-    });
 }
 
 /// Lets programs in the target open pages here. Nothing else in the session needs that, so where

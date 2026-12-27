@@ -208,11 +208,13 @@ On Windows, Chrome, Edge and Brave protect cookies with App-Bound Encryption, an
 
 With no URL, rembro looks for HTTP servers on the target's loopback. It takes the ports that are listening on a loopback or wildcard address, sends each one a `GET /`, and opens a tab at `http://localhost:PORT` for each one that answers with HTTP.
 
+The browser opens after waiting 1.5 seconds for answers. A server that is slower, perhaps because it compiles the page first, gets its tab when it answers, if that takes less than a minute. It still sees only one request from rembro. With `--no-watch`, no tabs open later, so the browser waits up to 10 seconds for slow servers instead. rembro then says which ports it is waiting for, and which of them never answered.
+
 rembro adds `http://` to a URL that starts with `localhost:`, `127.` or `[`, since Chromium doesn't always open those without it.
 
 `--ports` (or `REMBRO_PORTS`) says which ports to look at: single ports such as `8080`, ranges such as `3000-3999`, patterns such as `41xx`, a comma-separated list of those, `all` or `none`. The default is `1-32767`, because Linux hands out ports from 32768 up to programs that bind port 0, such as language servers and debug adapters. rembro leaves out the ports it listens on itself in the target, for `--debug` and X11.
 
-While the browser is open, rembro checks the target's listening ports every two seconds and opens a tab for each new HTTP server, giving a server 20 seconds to start answering. Each port is considered once: a port that was listening when rembro started, or that rembro has seen before, doesn't get a new tab. Watching is on by default when you give no URL. `--watch` turns it on when you do, and `--no-watch` turns it off.
+While the browser is open, rembro checks the target's listening ports every two seconds and opens a tab for each new HTTP server. A port that refuses or closes the connection may belong to a server that is still starting, so rembro tries it a few more times over 20 seconds. A port that answers with something other than HTTP is asked once. Each port gets one tab at most, so a server that restarts doesn't get another, and with `--watch` and a URL, neither do the servers that were listening when rembro started. Watching is on by default when you give no URL. `--watch` turns it on when you do, and `--no-watch` turns it off.
 
 ### From programs in the target
 

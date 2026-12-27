@@ -22,7 +22,7 @@ use crate::proto::{Addr, Call, Event, Open, Opened, ProfileSpec};
 use crate::target::Target;
 use crate::util::{self, PortSpec};
 use crate::wayland::Compositor;
-use crate::{fetch, output, profile, pulse, stealth, sys, x11};
+use crate::{fetch, output, profile, pulse, servers, stealth, sys, x11};
 
 fn resolve(s: &Session, choice: &str, family: Option<Family>) -> Result<Resolved, String> {
     let choices = browser::choices(choice, family, browser::Os::Linux)?;
@@ -460,11 +460,12 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
         debug_port = Some(port);
     }
     let mut urls = b.urls.clone();
-    let mut seen = None;
+    let watching = servers::can_watch(b, &browser);
+    let mut found = None;
     if urls.is_empty() && !busy {
-        let listening;
-        (urls, listening) = host::server_urls(s, ports, &exclude)?;
-        seen = Some(listening);
+        let mut first = servers::find(s, ports, &exclude, watching)?;
+        urls = std::mem::take(&mut first.urls);
+        found = Some(first);
     }
     // A Chromium with a debugging endpoint takes the pages through it, which is the only way
     // headless Chromium takes them. Other browsers get them from a second launch, below.
@@ -584,8 +585,8 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             eprintln!("rembro: could not open {url}: {e}");
         }
     };
-    if host::can_watch(b, &browser) {
-        host::watch_ports(s, ports.clone(), exclude.clone(), seen);
+    if watching {
+        servers::watch(s, ports, &exclude, found);
     }
 
     let mut limiter = Limiter::new();
@@ -607,7 +608,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
                 }
             }
             Ok(HostEvent::NewServer(url)) => {
-                eprintln!("rembro: opening {url}, which just started in {}", s.label);
+                eprintln!("rembro: opening {url}, which now answers in {}", s.label);
                 open(&url);
             }
             Ok(HostEvent::Signal(sig)) => {

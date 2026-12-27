@@ -25,7 +25,7 @@ use crate::browser::{Os, Resolved};
 use crate::host::Limiter;
 use crate::mux::{Handler, Mux, Sock};
 use crate::proto::{Addr, Call, Event, Info, Open, Opened, PROTOCOL, ProfileSpec};
-use crate::{profile, sys, util};
+use crate::{probe, profile, sys, util};
 
 pub fn self_hash() -> io::Result<String> {
     Ok(format!("{:016x}", util::fnv64(&fs::read("/proc/self/exe")?)))
@@ -279,7 +279,7 @@ impl Agent {
                 ports.dedup();
                 json!(ports)
             }
-            Call::ProbeHttp { ports } => json!(probe_http(&ports)),
+            Call::Probe { port, wait_ms } => json!(probe::probe(port, Duration::from_millis(wait_ms))),
             Call::PortFree { port } => {
                 json!(TcpListener::bind(("127.0.0.1", port)).is_ok() && self.reserve_port(port))
             }
@@ -972,29 +972,6 @@ fn connect_direct(host: &str, port: u16) -> Result<TcpStream, String> {
         Some(e) => conn_error(&e, &format!("{host}:{port}")),
         None => format!("dns: {host}: no addresses"),
     })
-}
-
-fn probe_http(ports: &[u16]) -> Vec<u16> {
-    let handles: Vec<_> = ports
-        .iter()
-        .map(|&port| {
-            thread::spawn(move || {
-                for ip in ["127.0.0.1", "::1"] {
-                    let addr = (ip.parse::<IpAddr>().unwrap(), port).into();
-                    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else { continue };
-                    let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
-                    let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
-                    if s.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\nUser-Agent: rembro\r\n\r\n").is_err() {
-                        return false;
-                    }
-                    let mut head = [0u8; 5];
-                    return s.read_exact(&mut head).is_ok() && &head == b"HTTP/";
-                }
-                false
-            })
-        })
-        .collect();
-    ports.iter().zip(handles).filter_map(|(&p, h)| h.join().unwrap_or(false).then_some(p)).collect()
 }
 
 struct ProxyUrl {

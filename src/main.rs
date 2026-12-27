@@ -12,11 +12,14 @@ mod label;
 mod local;
 mod mux;
 mod output;
+#[cfg(target_os = "linux")]
+mod probe;
 mod profile;
 mod proto;
 mod pulse;
 mod remote;
 mod run;
+mod servers;
 mod socks;
 mod stealth;
 mod sys;

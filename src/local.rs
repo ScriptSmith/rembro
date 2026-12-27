@@ -16,7 +16,7 @@ use crate::host::{self, DEBUG_ID, Endpoint, HostEvent, Limiter, Session};
 use crate::proto::{Call, Event};
 use crate::target::Target;
 use crate::util::{self, PortSpec};
-use crate::{label, profile, socks, stealth, sys};
+use crate::{label, profile, servers, socks, stealth, sys};
 
 /// The browser shares rembro's stderr and can fill it when nobody reads it. A message then has
 /// to let go when a signal comes, or the browser and its profile would stay.
@@ -419,12 +419,13 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
     let closed = host::takes_no_pages(b, &browser);
     let mut target_debug = prepare_target(b, s, closed.clone(), debug, None)?;
     let mut urls = b.urls.clone();
-    let mut seen = None;
+    let watching = servers::can_watch(b, &browser);
+    let mut found = None;
     let exclude: Vec<u16> = target_debug.into_iter().collect();
     if urls.is_empty() && !busy {
-        let listening;
-        (urls, listening) = host::server_urls(s, ports, &exclude)?;
-        seen = Some(listening);
+        let mut first = servers::find(s, ports, &exclude, watching)?;
+        urls = std::mem::take(&mut first.urls);
+        found = Some(first);
     }
     let mut _page_dir = None;
     if let Some(port) = target_debug
@@ -587,8 +588,8 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
             Err(e) => eprintln!("rembro: could not open {url}: {e}"),
         }
     };
-    if host::can_watch(b, &browser) {
-        host::watch_ports(s, ports.clone(), exclude, seen);
+    if watching {
+        servers::watch(s, ports, &exclude, found);
     }
 
     let term = |sig| sys::signal_group(pid, sig);
@@ -644,7 +645,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
                 }
             }
             Ok(HostEvent::NewServer(url)) => {
-                eprintln!("rembro: opening {url}, which just started in {}", s.label);
+                eprintln!("rembro: opening {url}, which now answers in {}", s.label);
                 open(&url);
             }
             Ok(HostEvent::Agent(_)) => {}

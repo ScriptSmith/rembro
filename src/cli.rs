@@ -179,7 +179,8 @@ pub struct Browse {
     #[arg(long, conflicts_with = "no_watch")]
     pub watch: bool,
 
-    /// Do not open tabs for servers that start later
+    /// Do not open tabs for servers that start later. The browser then waits up to 10
+    /// seconds for those that are slow to answer
     #[arg(long)]
     pub no_watch: bool,
 
