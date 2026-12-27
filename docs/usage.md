@@ -320,7 +320,8 @@ rembro profiles [--prune DAYS]
     --family FAMILY       chromium, firefox, epiphany, minibrowser or
                           playwright-webkit, for a browser rembro does not know
 -r, --remote              run the browser in the target and show its window here
-    --loopback-only       send only localhost, 127.0.0.0/8 and ::1 through the target
+    --loopback-only       send only localhost, *.localhost, 127.0.0.0/8 and ::1
+                          through the target
     --target-proxy        connect through the HTTP proxy named by the target's
                           https_proxy, http_proxy and no_proxy
     --trust-target-ca     trust the CA certificates added to the target's trust store

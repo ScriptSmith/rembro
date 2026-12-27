@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -943,15 +943,28 @@ fn conn_error(e: &io::Error, what: &str) -> String {
     format!("{kind}: {what}: {e}")
 }
 
+/// Whether a name is `localhost` or under it. Such names always mean loopback (RFC 6761), and
+/// browsers take them so by themselves, but many resolvers don't know the ones under it.
+fn is_localhost(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    host == "localhost" || host.ends_with(".localhost")
+}
+
 fn connect_direct(host: &str, port: u16) -> Result<TcpStream, String> {
-    let addrs: Vec<_> = (host, port).to_socket_addrs().map_err(|e| format!("dns: {host}: {e}"))?.collect();
-    let mut last = None;
+    let addrs: Vec<SocketAddr> = if is_localhost(host) {
+        vec![(Ipv4Addr::LOCALHOST, port).into(), (Ipv6Addr::LOCALHOST, port).into()]
+    } else {
+        (host, port).to_socket_addrs().map_err(|e| format!("dns: {host}: {e}"))?.collect()
+    };
+    let mut last: Option<io::Error> = None;
     for a in &addrs {
         match TcpStream::connect_timeout(a, Duration::from_secs(10)) {
             Ok(s) => {
                 let _ = s.set_nodelay(true);
                 return Ok(s);
             }
+            // A target without IPv6 has no ::1, which says less than 127.0.0.1 refusing did.
+            Err(_) if last.as_ref().is_some_and(|l| l.kind() == io::ErrorKind::ConnectionRefused) => {}
             Err(e) => last = Some(e),
         }
     }
@@ -1141,6 +1154,17 @@ mod tests {
         assert!(!no_proxy_matches("10.0.0.0/8", "11.1.2.3"));
         assert!(no_proxy_matches("::1", "::1"));
         assert!(no_proxy_matches("*", "anything"));
+        assert!(no_proxy_matches("localhost", "app.localhost"));
+    }
+
+    #[test]
+    fn localhost() {
+        for host in ["localhost", "LocalHost.", "app.localhost", "a.b.LOCALHOST", "app.localhost."] {
+            assert!(is_localhost(host), "{host}");
+        }
+        for host in ["", ".", "localhost.example.com", "notlocalhost", "localhost..", "localhost6"] {
+            assert!(!is_localhost(host), "{host}");
+        }
     }
 
     #[test]

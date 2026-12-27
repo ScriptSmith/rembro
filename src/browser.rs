@@ -591,6 +591,7 @@ pub fn forget_prefs(prefs_js: &str, existing: Option<&str>, block: &str) -> Opti
 fn pac(socks_port: u16) -> String {
     format!(
         "function FindProxyForURL(url, host) {{\n  \
+         host = host.replace(/\\.$/, \"\");\n  \
          if (host == \"localhost\" || dnsDomainIs(host, \".localhost\") || shExpMatch(host, \"127.*\") ||\n      \
          host == \"::1\" || host == \"[::1]\")\n    \
          return \"SOCKS5 127.0.0.1:{socks_port}\";\n  \
@@ -903,6 +904,14 @@ mod tests {
         let first = apply_block(Some("user_pref(\"a\", 1);\n"), "user_pref(\"b\", 2);\n");
         let second = apply_block(Some(&first), "user_pref(\"b\", 3);\n");
         assert_eq!(second, format!("user_pref(\"a\", 1);\n{BLOCK_BEGIN}\nuser_pref(\"b\", 3);\n{BLOCK_END}\n"));
+    }
+
+    #[test]
+    fn pac_file() {
+        let pac = pac(1080);
+        // localhost. and app.localhost. are loopback too.
+        assert!(pac.contains("host = host.replace(/\\.$/, \"\");"), "{pac}");
+        assert!(pac.contains("dnsDomainIs(host, \".localhost\")"), "{pac}");
     }
 
     #[test]

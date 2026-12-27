@@ -22,7 +22,7 @@ A rembro linked against glibc copies that same binary into the target, so it fai
 
 ## Networking when the browser runs here
 
-rembro starts a SOCKS5 server on a random port on 127.0.0.1 and points the browser at it. The browser passes host names to it unresolved, and the agent in the target resolves each name and makes the connection, so `localhost` is the target's loopback and names resolve with the target's DNS.
+rembro starts a SOCKS5 server on a random port on 127.0.0.1 and points the browser at it. The browser passes host names to it unresolved, and the agent in the target resolves each name and makes the connection, so names resolve with the target's DNS. The agent takes `localhost` and every name under `.localhost`, such as `app.localhost`, as the target's 127.0.0.1 and then its `::1` without looking them up, as browsers do by themselves.
 
 rembro also configures the browser so that traffic does not go around the proxy:
 
@@ -33,7 +33,7 @@ rembro also configures the browser so that traffic does not go around the proxy:
 
 SOCKS carries only TCP, so QUIC and WebRTC media cannot reach the target. Use `--remote` for those.
 
-`--loopback-only` sends only `localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, `127.*` and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this.
+`--loopback-only` sends only `localhost`, names under `.localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, `127.*` and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this.
 
 ### The target's HTTP proxy
 

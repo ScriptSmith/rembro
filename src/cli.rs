@@ -112,7 +112,8 @@ pub struct Browse {
     #[arg(short, long)]
     pub remote: bool,
 
-    /// Send only localhost, 127.0.0.0/8 and ::1 through the target; connect to everything else from here
+    /// Send only localhost, *.localhost, 127.0.0.0/8 and ::1 through the target; connect to
+    /// everything else from here
     #[arg(long, conflicts_with = "remote")]
     pub loopback_only: bool,
 
