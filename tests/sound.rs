@@ -184,6 +184,7 @@ const FAKE_WAYPIPE: &str = r#"#!/bin/sh
 case " $* " in
 *" --version "*) case "$OLD_WAYPIPE $*" in "yes --secctx"*) exit 1 ;; esac ;;
 *" client "*)
+    [ -z "$BROKEN_WAYPIPE" ] || exit 1
     printf '%s\n' "$@" >"$FAKE_BROWSER_DIR/waypipe.tmp"
     mv "$FAKE_BROWSER_DIR/waypipe.tmp" "$FAKE_BROWSER_DIR/waypipe"
     exec sleep 600
@@ -212,6 +213,21 @@ fn echo_on_wayland(sandbox: &Sandbox, display: &str, env: &[(&str, &str)]) -> Se
 /// waypipe's client got and what rembro said.
 fn waypipe_args(interfaces: &'static [&'static str], old_waypipe: bool) -> (Vec<String>, String) {
     let sandbox = Sandbox::new();
+    compositor(&sandbox, interfaces);
+    let env: &[_] = if old_waypipe { &[("OLD_WAYPIPE", "yes")] } else { &[] };
+    let mut session = echo_on_wayland(&sandbox, "wayland", env);
+    let args = wait("waypipe to start", || fs::read_to_string(sandbox.path("browser/waypipe")).ok());
+    let args: Vec<String> = args.lines().map(String::from).collect();
+    let socket = &args[args.iter().position(|a| a == "-s").unwrap() + 1];
+    let _socket = UnixListener::bind(socket).unwrap();
+    assert!(session.exit().success(), "{}", session.stderr.text());
+    session.stdout.wait_for("ran\n");
+    let said = session.stderr.text();
+    (args, said)
+}
+
+/// A Wayland compositor with these interfaces.
+fn compositor(sandbox: &Sandbox, interfaces: &'static [&'static str]) {
     let compositor = UnixListener::bind(sandbox.path("run/wayland-7")).unwrap();
     thread::spawn(move || {
         for mut s in compositor.incoming().flatten() {
@@ -227,16 +243,6 @@ fn waypipe_args(interfaces: &'static [&'static str], old_waypipe: bool) -> (Vec<
             let _ = s.write_all(&[3, 12 << 16, 0u32].map(u32::to_ne_bytes).concat());
         }
     });
-    let env: &[_] = if old_waypipe { &[("OLD_WAYPIPE", "yes")] } else { &[] };
-    let mut session = echo_on_wayland(&sandbox, "wayland", env);
-    let args = wait("waypipe to start", || fs::read_to_string(sandbox.path("browser/waypipe")).ok());
-    let args: Vec<String> = args.lines().map(String::from).collect();
-    let socket = &args[args.iter().position(|a| a == "-s").unwrap() + 1];
-    let _socket = UnixListener::bind(socket).unwrap();
-    assert!(session.exit().success(), "{}", session.stderr.text());
-    session.stdout.wait_for("ran\n");
-    let said = session.stderr.text();
-    (args, said)
 }
 
 #[test]
@@ -302,4 +308,15 @@ fn a_signal_ends_the_wait_for_the_compositor() {
     assert_eq!(session.exit().code(), Some(128 + 15), "{}", session.stderr.text());
     assert_eq!(session.stdout.text(), "");
     assert_eq!(session.stderr.text(), "");
+}
+
+#[test]
+fn a_waypipe_that_does_not_start_leaves_nothing_behind() {
+    let sandbox = Sandbox::new();
+    compositor(&sandbox, &["wl_compositor"]);
+    let mut session = echo_on_wayland(&sandbox, "wayland", &[("BROKEN_WAYPIPE", "yes")]);
+    assert_eq!(session.exit().code(), Some(1));
+    session.stderr.wait_for("the waypipe client did not start");
+    let left: Vec<_> = fs::read_dir(sandbox.path("run")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["wayland-7"]);
 }

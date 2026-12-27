@@ -85,7 +85,7 @@ fn waypipe_restricts() -> bool {
 /// Starts a waypipe client here and returns it with its socket. Where the compositor can, it
 /// restricts the target's programs as it does sandboxed ones. waypipe exits if it is asked for
 /// that and the compositor can't, as GNOME's can't.
-fn waypipe_client(dir: &Path, s: &Session, compositor: &Compositor) -> Result<(Child, PathBuf), String> {
+fn waypipe_client(dir: &Path, s: &Session, compositor: &Compositor) -> Result<(KillOnDrop, PathBuf), String> {
     let restrict = compositor.can_restrict() && waypipe_restricts();
     if !restrict && compositor.exposed() && s.target != Target::Local {
         let why = if compositor.can_restrict() {
@@ -112,11 +112,10 @@ fn waypipe_client(dir: &Path, s: &Session, compositor: &Compositor) -> Result<(C
         cmd.stderr(Stdio::null());
     }
     sys::unblock_signals(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("cannot run waypipe: {e}"))?;
+    let mut child = KillOnDrop(cmd.spawn().map_err(|e| format!("cannot run waypipe: {e}"))?);
     let deadline = Instant::now() + Duration::from_secs(5);
     while !sys::is_socket(&sock) {
-        if Instant::now() > deadline || matches!(child.try_wait(), Ok(Some(_))) {
-            let _ = child.kill();
+        if Instant::now() > deadline || matches!(child.0.try_wait(), Ok(Some(_))) {
             return Err("the waypipe client did not start".into());
         }
         thread::sleep(Duration::from_millis(50));
@@ -234,9 +233,10 @@ pub fn setup_gui(s: &Session, opts: &GuiOpts, dir: &str, required: bool) -> Resu
         Some(Shown::Target(gui)) => g.gui = Some(gui),
         Some(Shown::Wayland(waypipe, compositor)) => {
             let host_dir = util::mkdtemp(&util::runtime_base(), "rembro-").map_err(|e| format!("mkdtemp: {e}"))?;
-            let (child, sock) = waypipe_client(&host_dir, s, &compositor)?;
-            g._guards.push(Box::new(KillOnDrop(child)));
-            g._guards.push(Box::new(TempDir(host_dir)));
+            let host_dir = TempDir(host_dir);
+            let (waypipe_client, sock) = waypipe_client(&host_dir.0, s, &compositor)?;
+            g._guards.push(Box::new(waypipe_client));
+            g._guards.push(Box::new(host_dir));
             s.forward(WAYLAND_ID, Endpoint::Unix(sock));
             let target_sock = format!("{dir}/waypipe.sock");
             s.call::<u16>(&Call::Listen { id: WAYLAND_ID, addr: Addr::Unix { path: target_sock.clone() } })?;
