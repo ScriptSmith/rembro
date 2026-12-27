@@ -37,10 +37,14 @@ impl Sshd {
             assert!(keygen.status().unwrap().success());
         }
         let d = dir.display();
-        let env: Vec<String> =
-            [("HOME", "home"), ("XDG_CACHE_HOME", "cache"), ("XDG_RUNTIME_DIR", "run"), ("TMPDIR", "tmp")]
-                .map(|(name, dir)| format!("{name}={}", sandbox.path(dir).display()))
-                .into();
+        let env = [
+            ("HOME", "home"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_RUNTIME_DIR", "run"),
+            ("TMPDIR", "tmp"),
+            ("REMBRO_TEST_TMP", "tmp"),
+        ]
+        .map(|(name, dir)| format!("{name}={}", sandbox.path(dir).display()));
         let server = format!(
             "HostKey {d}/host\nAuthorizedKeysFile {d}/id.pub\nStrictModes no\nPidFile none\nUsePAM no\n\
              PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitUserRC no\nSetEnv {}\n",
