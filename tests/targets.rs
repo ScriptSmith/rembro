@@ -138,3 +138,48 @@ fn a_deployment_in_another_cluster() {
     let response = get(session.connect("localhost", server.port()).unwrap(), "localhost", "/");
     assert!(response.ends_with("hello from the pod"), "{response}");
 }
+
+/// Runs rembro on a target that a stand-in `program` reaches: it runs `script`, in which `$1` is
+/// the container's name. Returns what rembro and the program said.
+fn failure(target: &str, program: &str, script: &str) -> String {
+    let sandbox = Sandbox::new();
+    fs::create_dir(sandbox.path("bin")).unwrap();
+    sandbox.script(&format!("bin/{program}"), &format!("#!/bin/sh\nshift 2\n{script}\n"));
+    let mut session = rembro(&sandbox, &[target, "http://localhost:1"]);
+    assert_eq!(session.exit().code(), Some(1), "{target}");
+    wait("rembro's message", || session.stderr.text().contains("rembro: ").then_some(()));
+    session.stderr.text()
+}
+
+#[test]
+fn a_container_without_a_shell() {
+    const RUNC: &str =
+        r#"exec failed: unable to start container process: exec: "sh": executable file not found in $PATH"#;
+    let no_sh = "rembro: the target has no sh";
+    // Docker writes its message to stdout, and the others to stderr.
+    let said = failure("docker:web", "docker", &format!("echo '{RUNC}'; exit 127"));
+    assert!(said.contains(no_sh), "{said}");
+    assert!(said.contains(r#"rembro "exec:docker run --rm -i --network container:web debian:13""#), "{said}");
+    let crun = "Error: crun: executable file `sh` not found in $PATH: No such file or directory";
+    let said = failure("podman:web", "podman", &format!("echo '{crun}' >&2; exit 127"));
+    assert!(said.starts_with(crun) && said.contains(no_sh), "{said}");
+    assert!(said.contains(r#"rembro "exec:podman run --rm -i --network container:web debian:13""#), "{said}");
+    let chain = r#"if [ "$1" = outer ]; then shift; exec "$@"; fi; "#;
+    let said = failure("docker:outer,docker:web", "docker", &format!("{chain}echo '{RUNC}'; exit 127"));
+    let instead = r#"rembro "docker:outer,exec:docker run --rm -i --network container:web debian:13""#;
+    assert!(said.contains(no_sh) && said.contains(instead), "{said}");
+    let said = failure("k8s:web", "kubectl", &format!("echo 'error: {RUNC}' >&2; exit 1"));
+    assert!(said.contains(no_sh) && !said.contains("exec:docker"), "{said}");
+}
+
+#[test]
+fn a_container_that_fails_in_another_way() {
+    let cwd = r#"exec failed: chdir to cwd ("/gone") set in config.json failed: no such file or directory"#;
+    let said = failure("docker:web", "docker", &format!("echo '{cwd}'; exit 127"));
+    assert!(said.contains(&format!("(exit status: 127): {cwd}")), "{said}");
+    assert!(!said.contains("no sh"), "{said}");
+    let said = failure("docker:web", "docker", "echo 'No such container: web' >&2; exit 1");
+    assert_eq!(said, "No such container: web\nrembro: could not start the agent in the target (exit status: 1)\n");
+    let said = failure("docker:web", "docker", "exit 126");
+    assert!(said.contains("may have no sh"), "{said}");
+}

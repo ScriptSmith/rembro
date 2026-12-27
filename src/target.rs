@@ -1,5 +1,6 @@
 //! Where the browser's network lives, and how to run a command there.
 
+use std::fmt;
 use std::process::Command;
 
 use crate::util::{fnv64, sh_quote, slug, split_words};
@@ -217,6 +218,32 @@ impl Target {
         }
     }
 
+    /// Whether the target is a container, whose image may have no sh.
+    pub fn is_container(&self) -> bool {
+        match self {
+            Target::Container { .. } | Target::K8s(_) => true,
+            Target::Chain(hops) => hops.last().is_some_and(Target::is_container),
+            _ => false,
+        }
+    }
+
+    /// For a container, a target that runs in a new container on its network, which can have the
+    /// shell that the container lacks.
+    pub fn beside(&self) -> Option<Target> {
+        match self {
+            Target::Container { engine, name } => {
+                let network = format!("container:{name}");
+                let argv = [engine, "run", "--rm", "-i", "--network", &network, "debian:13"];
+                Some(Target::Exec { argv: argv.map(String::from).into() })
+            }
+            Target::Chain(hops) => {
+                let (last, outer) = hops.split_last()?;
+                Some(Target::Chain(outer.iter().cloned().chain([last.beside()?]).collect()))
+            }
+            _ => None,
+        }
+    }
+
     /// A command that runs `argv` in the target with stdin and stdout passed through.
     pub fn command(&self, argv: &[String]) -> Command {
         let line = self.command_line(argv);
@@ -255,6 +282,33 @@ impl Target {
                     rest = &outer[..first];
                 }
                 line
+            }
+        }
+    }
+}
+
+/// The target as `Target::parse` takes it.
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Target::Local => write!(f, "local"),
+            Target::Ssh { dest, port } => write!(f, "ssh:{}", jump(dest, *port)),
+            Target::Container { engine, name } => write!(f, "{engine}:{name}"),
+            Target::AppleContainer { name } => write!(f, "apple-container:{name}"),
+            Target::Sbx { name } => write!(f, "sbx:{name}"),
+            Target::K8s(k8s) => {
+                let context = k8s.context.as_ref().map(|c| format!("@{c}//")).unwrap_or_default();
+                let parts = [&k8s.namespace, &k8s.kind, &Some(k8s.name.clone()), &k8s.container];
+                let object = parts.into_iter().flatten().cloned().collect::<Vec<_>>().join("/");
+                write!(f, "k8s:{context}{object}")
+            }
+            Target::Incus { cli, name } => write!(f, "{cli}:{name}"),
+            Target::Wsl { distro } => write!(f, "wsl:{distro}"),
+            Target::Exec { argv } => {
+                write!(f, "exec:{}", argv.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" "))
+            }
+            Target::Chain(hops) => {
+                write!(f, "{}", hops.iter().map(Target::to_string).collect::<Vec<_>>().join(","))
             }
         }
     }
@@ -474,6 +528,38 @@ mod tests {
         let inner: Vec<String> = [&SSH[..], &["--", "b", script]].concat().iter().map(|w| sh_quote(w)).collect();
         let docker = format!("docker exec -i x {}", inner.join(" "));
         assert_eq!(line("ssh:a,docker:x,ssh:b"), [&SSH[..], &["--", "a", &docker]].concat());
+    }
+
+    #[test]
+    fn written_out() {
+        for target in [
+            "local",
+            "ssh:me@box:2222",
+            "ssh:me@[::1]:22",
+            "ssh:[fe80::1]",
+            "docker:web",
+            "apple-container:web",
+            "sbx:dev",
+            "k8s:deploy/api",
+            "k8s:shop/pod/deploy/app",
+            "k8s:@arn:aws:eks:us-east-1:123:cluster/prod//shop/api",
+            "lxc:web",
+            "wsl:Ubuntu-24.04",
+            "exec:docker compose exec -T 'my web'",
+            "ssh:bastion,exec:tool --hosts a,b,podman:web",
+        ] {
+            assert_eq!(Target::parse(target).unwrap().to_string(), target);
+        }
+    }
+
+    #[test]
+    fn beside() {
+        let beside = |target: &str| Target::parse(target).unwrap().beside().map(|t| t.to_string());
+        let container = "exec:docker run --rm -i --network container:web debian:13";
+        assert_eq!(beside("docker:web").unwrap(), container);
+        assert_eq!(beside("ssh:me@box:22,docker:web").unwrap(), format!("ssh:me@box:22,{container}"));
+        assert_eq!(beside("docker:web,ssh:box"), None);
+        assert_eq!(beside("ssh:box,k8s:web"), None);
     }
 
     #[test]

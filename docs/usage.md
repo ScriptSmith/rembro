@@ -23,7 +23,7 @@ With no target, rembro uses `local`. `rembro` then opens this machine's dev serv
 
 `exec:` splits COMMAND into words the way a shell would, without expansions, and appends its own arguments to them as separate words. That suits the `exec` subcommands of container tools. It does not quote the arguments for a remote shell, so rembro refuses an `exec:` command that runs `ssh`. Use `ssh:`, or a chain such as `ssh:box,docker:web`, and put ssh options in your ssh config.
 
-The target must run Linux, and needs only `sh` and a writable directory. [How it works](how-it-works.md#the-agent) describes what rembro copies there.
+The target must run Linux, and needs only `sh` and a writable directory. [How it works](how-it-works.md#the-agent) describes what rembro copies there. Some images, such as distroless ones, have no `sh` ([Containers without a shell](#containers-without-a-shell)).
 
 ### Targets inside targets
 
@@ -87,6 +87,18 @@ rembro ssh:me@localhost:2222
 ```
 
 A guest that emulates another architecture gets the matching agent when rembro has a build for it (x86_64, aarch64 or armv7). For any other, such as riscv64, pass a static build with `--agent`.
+
+### Containers without a shell
+
+rembro can't start its agent in a container that has no `sh`. A second container on the same network can take its place, and rembro gives the command for `docker:`, `podman:` and `nerdctl:` targets:
+
+```sh
+rembro "exec:docker run --rm -i --network container:web debian:13"
+```
+
+There, `localhost` is the loopback of `web`, and names resolve as they do in `web`. The files and programs are those of `debian:13`, which Docker downloads the first time, and the second container is deleted when the session ends.
+
+The containers of a Kubernetes pod share its network, so any of them that has a shell will do, such as `k8s:shop/deploy/api/sidecar`.
 
 ## Choosing a browser
 

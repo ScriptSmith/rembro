@@ -1,9 +1,12 @@
 //! Starting the agent in a target, uploading it first when the target lacks this build.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
 
 use crate::target::Target;
 use crate::{sys, util};
@@ -157,6 +160,55 @@ fn local_agent() -> Result<(std::process::Command, String), String> {
     Err(LOCAL_NEEDS_LINUX.into())
 }
 
+/// Passes on what the command that reaches the target writes to stderr. The receiver gets the
+/// first of it once the command closes stderr.
+fn relay_stderr(mut from: ChildStderr) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut said = Vec::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            match from.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let _ = io::stderr().write_all(&buf[..n]);
+                    if said.len() < 64 * 1024 {
+                        said.extend_from_slice(&buf[..n]);
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(String::from_utf8_lossy(&said).into_owned());
+    });
+    rx
+}
+
+/// Whether this is what runc or crun says about a missing sh, as Docker, Podman, nerdctl and
+/// kubectl pass it on. Their exit statuses don't tell: Docker's 127 can also mean that the working
+/// directory is gone, and kubectl and nerdctl exit with 1 for any fault of their own.
+fn says_no_sh(text: &str) -> bool {
+    let text: String = text.chars().filter(|c| !r#"\"'`"#.contains(*c)).collect();
+    ["exec: sh: executable file not found", "executable file sh not found"].iter().any(|s| text.contains(s))
+}
+
+/// Why the command that reaches the target ended before it ran the script.
+fn why_not_started(target: &Target, failed: String, code: Option<i32>, stdout: &str, stderr: &str) -> String {
+    if says_no_sh(stdout) || says_no_sh(stderr) {
+        let msg = "the target has no sh, which rembro needs to start its agent";
+        let Some(beside) = target.beside().map(|t| t.to_string()) else { return msg.into() };
+        let quoted =
+            if beside.contains(['"', '$', '`', '\\', '!']) { util::sh_quote(&beside) } else { format!("\"{beside}\"") };
+        return format!("{msg}. A second container on the same network can take its place: rembro {quoted}");
+    }
+    match code {
+        _ if !stdout.is_empty() => format!("{failed}: {stdout}"),
+        Some(126 | 127) => format!("{failed}. It may have no sh, or a program that reaches it may be missing"),
+        _ => failed,
+    }
+}
+
 pub fn start(target: &Target, bin: &AgentBin, verbose: bool) -> Result<Started, String> {
     let (mut cmd, expect) = if *target == Target::Local {
         local_agent()?
@@ -171,12 +223,15 @@ pub fn start(target: &Target, bin: &AgentBin, verbose: bool) -> Result<Started, 
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(if target.is_container() { Stdio::piped() } else { Stdio::inherit() })
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", cmd.get_program().to_string_lossy()))?;
+    let stderr = child.stderr.take().map(relay_stderr);
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut uploaded = false;
+    // Whether the script runs, and the last thing that something else wrote to stdout.
+    let (mut running, mut said) = (false, String::new());
     let mut line = String::new();
     let fail = |child: &mut Child, msg: String| -> String {
         let _ = child.kill();
@@ -187,12 +242,22 @@ pub fn start(target: &Target, bin: &AgentBin, verbose: bool) -> Result<Started, 
         line.clear();
         match stdout.read_line(&mut line) {
             Ok(0) | Err(_) => {
-                let status = child.wait().map(|s| s.to_string()).unwrap_or_default();
-                return Err(format!("could not start the agent in the target ({status})"));
+                let status = child.wait();
+                // Another process may still have stderr open.
+                let stderr = stderr.and_then(|s| s.recv_timeout(Duration::from_secs(1)).ok()).unwrap_or_default();
+                let code = status.as_ref().ok().and_then(ExitStatus::code);
+                let status = status.map(|s| s.to_string()).unwrap_or_default();
+                let failed = format!("could not start the agent in the target ({status})");
+                return Err(if running { failed } else { why_not_started(target, failed, code, &said, &stderr) });
             }
             Ok(_) => {}
         }
         let l = line.trim_end();
+        if l.starts_with("rembro-") {
+            running = true;
+        } else {
+            said = l.to_string();
+        }
         if let Some(arch) = l.strip_prefix("rembro-need ") {
             if let (Some(want), Some(have)) = (machine_for(arch), bin.machine)
                 && want != have
