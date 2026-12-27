@@ -96,48 +96,59 @@ fn machine_for(uname: &str) -> Option<u16> {
 /// directories that are this user's own, since other users can make theirs in /tmp and /dev/shm
 /// first, or a link to one. `ls` tells what a directory is and whose it is in one look, because
 /// whoever made it could swap it between two. Nobody else can replace it once it is this user's.
+/// The first directory can be a link, since it is in the user's home directory.
 fn script(hash: &str, size: usize) -> String {
     format!(
-        r#"h={hash}; n={size}; u=$(id -u)
-own() {{ set -- $(ls -ldn "$1" 2>/dev/null); case $1,$3 in d*,"$u") ;; *) false;; esac; }}
-make() {{ mkdir -p "$1" && own "$1" && chmod 700 "$1"; }} 2>/dev/null
-set -- "${{XDG_CACHE_HOME:-${{HOME:-/nonexistent}}/.cache}}/rembro" "${{TMPDIR:-/tmp}}/rembro-$u" "/dev/shm/rembro-$u"
+        r#"h={hash}; n={size}; u=$(id -u); why=
+c=${{XDG_CACHE_HOME:-${{HOME:-/nonexistent}}/.cache}}/rembro
+skip() {{ [ -z "$why" ] || why="$why; "; why=$why$1; return 1; }}
+fail() {{ printf 'rembro-error %s\n' "$(printf %s "$1${{why:+ ($why)}}" | tr '\n' ' ')"; exit 1; }}
+own() {{
+  l=; [ "$1" != "$c" ] || l=L
+  set -- "$1" $(ls -ldn$l "$1" 2>/dev/null)
+  case $2,$4 in d*,"$u") ;; l*) skip "$1 is a link";; *) skip "$1 belongs to user ${{4:-?}}";; esac
+}}
+make() {{
+  e=$(mkdir -p "$1" 2>&1) || {{ skip "${{e:-$1 cannot be created}}"; return; }}
+  own "$1" || return
+  e=$(chmod 700 "$1" 2>&1) || skip "${{e:-$1 cannot be changed}}"
+}}
+set -- "$c" "${{TMPDIR:-/tmp}}/rembro-$u" "/dev/shm/rembro-$u"
 for d do
   f=$d/agent-$h
   if own "$d" && [ -f "$f" ] && [ "$(wc -c <"$f")" -eq "$n" ] && "$f" agent --check 2>/dev/null; then
     echo rembro-ok; exec "$f" agent
   fi
 done
-t=
+t=; why=
 for d do
-  if make "$d" && (: >"$d/.agent-$h.$$") 2>/dev/null; then
-    t=$d/.agent-$h.$$; break
-  fi
+  make "$d" || continue
+  if e=$({{ : >"$d/.agent-$h.$$"; }} 2>&1); then t=$d/.agent-$h.$$; break; fi
+  skip "${{e:-$d cannot be written to}}"
 done
-if [ -z "$t" ]; then echo "rembro-error no directory for the agent: none of $* is this user's own and writable"; exit 1; fi
+[ -n "$t" ] || fail "no directory in the target can take the agent"
 echo "rembro-need $(uname -m)"
 head -c "$n" >"$t"
-if [ "$(wc -c <"$t")" -ne "$n" ]; then rm -f "$t"; echo "rembro-error the upload was cut short"; exit 1; fi
-err=
+if [ "$(wc -c <"$t")" -ne "$n" ]; then rm -f "$t"; fail "the upload to $d was cut short"; fi
+why=
 for d do
   f=$d/agent-$h
   make "$d" || continue
-  if cp "$t" "$f.$$" 2>/dev/null && chmod 700 "$f.$$" && mv -f "$f.$$" "$f"; then
+  if e=$({{ cp "$t" "$f.$$" && chmod 700 "$f.$$" && mv -f "$f.$$" "$f"; }} 2>&1); then
     if e=$("$f" agent --check 2>&1); then
       rm -f "$t"
       for o in "$d"/agent-????????????????; do [ "$o" = "$f" ] || rm -f "$o"; done
       echo rembro-ok; exec "$f" agent
     fi
-    [ -n "$err" ] || err=${{e:-it exited with an error}}
     rm -f "$f"
+    skip "${{e:-$f exits with an error}}"
   else
-    [ -n "$err" ] || err="it can't be copied to $d"
     rm -f "$f.$$"
+    skip "${{e:-$d cannot take the agent}}"
   fi
 done
 rm -f "$t"
-printf 'rembro-error the agent does not run in the target: %s\n' "$(printf '%s' "$err" | tr '\n' ' ')"
-exit 1
+fail "the agent does not run in the target"
 "#
     )
 }

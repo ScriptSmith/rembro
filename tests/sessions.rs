@@ -66,11 +66,34 @@ fn an_agent_behind_a_link_does_not_run() {
     let ran = plant_agent(&sandbox);
     let cache = sandbox.path("cache/rembro");
     fs::rename(&cache, sandbox.path("planted")).unwrap();
-    symlink(sandbox.path("planted"), &cache).unwrap();
-    let session = sandbox.rembro(&["exec:env", "http://localhost:1"]);
-    session.launch(2);
+    symlink(sandbox.path("planted"), next_dir(&sandbox)).unwrap();
+    // The first directory can't be made, and the last is someone else's.
+    fs::write(&cache, "").unwrap();
+    let target = sandbox.script(
+        "target",
+        "#!/bin/bash\n\
+         ls() { case $2 in /dev/shm/*) echo drwx------ 2 4242;; *) command ls \"$@\";; esac; }\n\
+         mkdir() { case $2 in /dev/shm/*) ;; *) command mkdir \"$@\";; esac; }\n\
+         eval \"$3\"\n",
+    );
+    let mut session = sandbox.rembro(&[&format!("exec:{target}"), "http://localhost:1"]);
+    assert_eq!(session.exit().code(), Some(1));
     assert!(!exists(&ran), "the planted agent ran");
-    agent_in(next_dir(&sandbox));
+    // It says why it skipped each one.
+    let said = session.stderr.text();
+    let link = format!("; {} is a link; /dev/shm/rembro-", next_dir(&sandbox).display());
+    assert!(said.contains("cache/rembro") && said.contains("File exists"), "{said}");
+    assert!(said.contains(&link) && said.contains(" belongs to user 4242)"), "{said}");
+}
+
+#[test]
+fn the_agents_directory_in_the_cache_can_be_a_link() {
+    let sandbox = Sandbox::new();
+    let elsewhere = sandbox.path("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, sandbox.path("cache/rembro")).unwrap();
+    sandbox.rembro(&["exec:env", "http://localhost:1"]).launch(1);
+    agent_in(elsewhere);
 }
 
 #[test]
@@ -157,7 +180,7 @@ fn rembro_says_when_the_agent_can_go_nowhere() {
     let target = sandbox.script("target", "#!/bin/bash\nmkdir() { false; }\neval \"$3\"\n");
     let mut session = sandbox.rembro(&[&format!("exec:{target}"), "http://localhost:1"]);
     assert_eq!(session.exit().code(), Some(1));
-    session.stderr.wait_for("no directory for the agent");
+    session.stderr.wait_for("no directory in the target can take the agent");
 }
 
 /// A target that counts its connections. `cases` are the arms of a shell `case` on the number of
