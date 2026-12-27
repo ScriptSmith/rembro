@@ -62,9 +62,9 @@ trap 'set +e; kill $(jobs -p) 2>/dev/null
   [[ ! -S $dir/ssh ]] || ssh -S "$dir/ssh" -O exit "$dest" 2>/dev/null; rm -rf "$dir"' EXIT
 while port=$((RANDOM % 16384 + 49152)); (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do :; done
 if [[ ${dest-} ]]; then
-  ssh=(ssh -S "$dir/ssh")
+  ssh=(ssh -o RemoteCommand=none -o ClearAllForwardings=yes -S "$dir/ssh")
   if [[ $dest =~ ^([^:]+):([0-9]+)$ ]]; then dest=${BASH_REMATCH[1]} ssh+=(-p "${BASH_REMATCH[2]}"); fi
-  "${ssh[@]}" -fNM -o ExitOnForwardFailure=yes -D "127.0.0.1:$port" "$dest"
+  "${ssh[@]}" -fNM "$dest"; ssh -F /dev/null -S "$dir/ssh" -O forward -D "127.0.0.1:$port" "$dest"
   run=("${ssh[@]}" "$dest")
 else
   export -f socks && export REMBRO_RUN="${run[*]@Q}"

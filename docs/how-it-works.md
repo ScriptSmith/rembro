@@ -10,7 +10,7 @@ The script looks for a cached agent in `~/.cache/rembro` (or `$XDG_CACHE_HOME/re
 
 rembro carries every connection, command and file over that one stdin/stdout pair. Calls, events and any number of byte streams share it, and each stream has its own 1 MiB send window in each direction, so one slow reader can't stall the others. Both sides send a ping every 15 seconds. Nothing listens on the target's network except the `--debug` endpoint and the X11 display described below.
 
-rembro runs `ssh` with `-T -e none -o ServerAliveInterval=15 -o ServerAliveCountMax=4`, and Incus and LXD with `exec --mode=non-interactive`. For a chain of targets, it nests their commands, quotes the inner command line for each `ssh`, and joins adjacent `ssh:` targets into one `ssh -J`.
+rembro runs `ssh` with `-T -e none -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o RemoteCommand=none -o ClearAllForwardings=yes`, which needs OpenSSH 7.6 or later, and Incus and LXD with `exec --mode=non-interactive`. The last two `ssh` options turn off any `RemoteCommand` and port forwards that your ssh config has for the host. The rest of your config still applies, including agent forwarding. For a chain of targets, it nests their commands, quotes the inner command line for each `ssh`, and joins adjacent `ssh:` targets into one `ssh -J`.
 
 ## Other architectures
 
@@ -74,7 +74,7 @@ cargo test
 cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-On Linux, `cargo test` also runs whole sessions, with a script in place of the browser and `exec:env` as the target, so it needs no display or containers. `cargo test --test chromium -- --ignored` runs sessions with a real headless Chromium, which `REMBRO_TEST_CHROMIUM` can name.
+On Linux, `cargo test` also runs whole sessions, with a script in place of the browser and `exec:env` as the target, so it needs no display or containers. One test starts an SSH server of its own, and is skipped where there is no `sshd`. `cargo test --test chromium -- --ignored` runs sessions with a real headless Chromium, which `REMBRO_TEST_CHROMIUM` can name.
 
 On macOS and Windows, `cargo build --release` builds rembro for that system. It copies Linux builds into targets: those next to it, those in its cache, or those from the release of the same version. To try a change to the agent from there, build rembro for Linux, for example with `cargo zigbuild --release --target aarch64-unknown-linux-musl`, and pass it with `--agent`.
 

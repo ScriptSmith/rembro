@@ -14,7 +14,7 @@ It needs bash 4.4 or later and curl here, plus socat for targets other than `ssh
 
 ## How it works
 
-For `ssh:` targets, the script runs `ssh -D` on a random port on 127.0.0.1 and points the browser at it. For the other targets, it runs a SOCKS5 server under socat. Each connection starts a bash handler that reads the browser's SOCKS request, then runs an exec in the target that connects with bash's `/dev/tcp`, or with `nc` where the target has no bash. busybox `nc` tries only the first address of a name, which for `localhost` is often `::1`, so for `localhost` the handler checks 127.0.0.1 first with `nc -z`.
+For `ssh:` targets, the script opens one SSH connection, adds a SOCKS server to it with `ssh -O forward -D` on a random port on 127.0.0.1, and points the browser at that. Like rembro, it ignores any `RemoteCommand` and port forwards that your ssh config has for the host. For the other targets, it runs a SOCKS5 server under socat. Each connection starts a bash handler that reads the browser's SOCKS request, then runs an exec in the target that connects with bash's `/dev/tcp`, or with `nc` where the target has no bash. busybox `nc` tries only the first address of a name, which for `localhost` is often `::1`, so for `localhost` the handler checks 127.0.0.1 first with `nc -z`.
 
 To find servers, it reads `/proc/net/tcp` and `/proc/net/tcp6` in the target, and requests `/` with curl through the proxy on each listening port below 32768. Ports that answer with HTTP get a tab.
 

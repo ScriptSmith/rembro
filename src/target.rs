@@ -208,12 +208,15 @@ fn split_hops(s: &str) -> Vec<&str> {
     hops
 }
 
+/// The last two are for settings that the user's config may have for the host. With a RemoteCommand
+/// there, ssh refuses to run another command, and another ssh may already have the forwards' ports.
+const SSH_OPTIONS: &str = "-T -e none -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+    -o RemoteCommand=none -o ClearAllForwardings=yes";
+
 /// ssh to `dest` through `jumps`, which are ssh targets, running `argv` there.
 fn ssh_line(jumps: &[Target], dest: &str, port: Option<u16>, argv: &[String]) -> Vec<String> {
-    let mut line: Vec<String> =
-        ["ssh", "-T", "-e", "none", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
-            .map(String::from)
-            .into();
+    let mut line = vec!["ssh".to_string()];
+    line.extend(SSH_OPTIONS.split(' ').map(String::from));
     let jumps: Vec<String> = jumps
         .iter()
         .filter_map(|t| match t {
@@ -308,7 +311,20 @@ mod tests {
         Target::parse(target).unwrap().command_line(&argv)
     }
 
-    const SSH: [&str; 8] = ["ssh", "-T", "-e", "none", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
+    const SSH: [&str; 12] = [
+        "ssh",
+        "-T",
+        "-e",
+        "none",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=4",
+        "-o",
+        "RemoteCommand=none",
+        "-o",
+        "ClearAllForwardings=yes",
+    ];
 
     #[test]
     fn command_lines() {

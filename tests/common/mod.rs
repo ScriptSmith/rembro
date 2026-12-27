@@ -336,6 +336,13 @@ pub fn processes(needle: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Where a program is in PATH.
+pub fn which(program: &str) -> String {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path).map(|d| d.join(program)).find(|p| p.is_file());
+    found.unwrap_or_else(|| panic!("no {program} in PATH")).to_str().unwrap().to_string()
+}
+
 pub fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
