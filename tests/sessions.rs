@@ -10,7 +10,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -92,7 +92,9 @@ fn the_agent_goes_in_the_next_directory_when_the_first_takes_no_files() {
 fn read_only_install(sandbox: &Sandbox) -> PathBuf {
     let dir = sandbox.path("bin");
     fs::create_dir(&dir).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_rembro"), dir.join("rembro")).unwrap();
+    // Not with fs::copy, for the reason that `Sandbox::script` gives.
+    let copied = Command::new("cp").arg(env!("CARGO_BIN_EXE_rembro")).arg(dir.join("rembro")).status();
+    assert!(copied.unwrap().success());
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
     dir.join("rembro")
 }
@@ -276,7 +278,8 @@ fn programs_that_rembro_starts_use_their_own_session() {
     // is a session too, in the same process group.
     assert_eq!(unsafe { libc::kill(-(run.child.id() as i32), libc::SIGTERM) }, 0);
     run.exit();
-    wait("the sessions to end", || (fs::read_dir(sandbox.path("run/rembro")).unwrap().count() == 1).then_some(()));
+    let running = || sockets(&sandbox).iter().filter(|s| UnixStream::connect(s).is_ok()).count();
+    wait("the sessions to end", || (running() == 1).then_some(()));
     let own = env.lines().find_map(|l| l.strip_prefix("REMBRO_SOCKET=")).unwrap();
     let mut left = sandbox.command(sandbox.path("cache/rembro/bin/rembro-open"));
     assert!(left.arg("http://localhost:1/left").env("REMBRO_SOCKET", own).status().unwrap().success());

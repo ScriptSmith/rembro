@@ -52,10 +52,14 @@ impl Sandbox {
         self.dir.join(name)
     }
 
-    /// Writes an executable file and returns its path.
+    /// Writes an executable file and returns its path. Another process writes it, since a program
+    /// that another test starts at that moment would hold it open for writing, and Linux runs no
+    /// file that is.
     pub fn script(&self, name: &str, text: &str) -> String {
         let path = self.path(name);
-        fs::write(&path, text).unwrap();
+        let mut cat = Command::new("sh").args(["-c", "cat >\"$0\""]).arg(&path).stdin(Stdio::piped()).spawn().unwrap();
+        cat.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+        assert!(cat.wait().unwrap().success());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path.to_str().unwrap().to_string()
     }
