@@ -756,12 +756,19 @@ impl Drop for PortLock {
     }
 }
 
+/// /tmp, or in a debug build another directory that the tests name, so that they don't find the
+/// sessions of whoever runs them.
+fn tmp() -> PathBuf {
+    let tests = if cfg!(debug_assertions) { std::env::var_os("REMBRO_TEST_TMP") } else { None };
+    tests.map_or_else(|| "/tmp".into(), PathBuf::from)
+}
+
 /// A private per-user directory for the URL sockets: $XDG_RUNTIME_DIR/rembro, or
 /// /tmp/rembro-UID. Returns None if the directory is not ours alone.
 fn socket_dir(runtime: Option<&str>) -> Option<PathBuf> {
     let dir = match runtime {
         Some(r) if r.starts_with('/') && Path::new(r).is_dir() => Path::new(r).join("rembro"),
-        _ => PathBuf::from(format!("/tmp/rembro-{}", sys::uid())),
+        _ => tmp().join(format!("rembro-{}", sys::uid())),
     };
     let _ = sys::create_private_dir(&dir);
     // Checked before its mode changes, since another user can make a link there first.

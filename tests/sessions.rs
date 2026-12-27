@@ -66,6 +66,7 @@ fn an_agent_behind_a_link_does_not_run() {
     let ran = plant_agent(&sandbox);
     let cache = sandbox.path("cache/rembro");
     fs::rename(&cache, sandbox.path("planted")).unwrap();
+    let _ = fs::remove_dir(next_dir(&sandbox));
     symlink(sandbox.path("planted"), next_dir(&sandbox)).unwrap();
     // The first directory can't be made, and the last is someone else's.
     fs::write(&cache, "").unwrap();

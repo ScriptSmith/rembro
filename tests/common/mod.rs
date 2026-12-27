@@ -75,6 +75,7 @@ impl Sandbox {
             .env("XDG_CONFIG_HOME", self.path("config"))
             .env("XDG_RUNTIME_DIR", self.path("run"))
             .env("TMPDIR", self.path("tmp"))
+            .env("REMBRO_TEST_TMP", self.path("tmp"))
             .env("REMBRO_BROWSER", self.path("fake-chromium"))
             .env("FAKE_BROWSER_DIR", self.path("browser"));
         cmd
