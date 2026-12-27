@@ -828,6 +828,9 @@ fn build(p: &Plan) -> Result<Launch, String> {
                         "[system/proxy]\nmode='manual'\nignore-hosts=@as []\n\n[system/proxy/socks]\nhost='127.0.0.1'\nport={socks_port}\n"
                     )
                 };
+                // Its question about being the default browser would hold up the pages each time,
+                // as the answer goes in this file too.
+                let settings = format!("{settings}\n[org/gnome/epiphany]\nask-for-default=false\n");
                 l.files.push((format!("{config}/glib-2.0/settings/keyfile"), Edit::Replace(settings.into_bytes())));
                 l.env.extend([
                     ("XDG_CONFIG_HOME".into(), config),

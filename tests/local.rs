@@ -95,6 +95,18 @@ fn the_local_target_gives_browsers_no_proxy() {
 }
 
 #[test]
+fn epiphany_follows_the_proxy_without_asking_to_be_the_default() {
+    let sandbox = Sandbox::new();
+    let browser = browser(&sandbox, "epiphany");
+    let session = sandbox.rembro(&["-b", &browser, "exec:env", "http://localhost:1"]);
+    let env = session.launch_env(1);
+    let config = env.lines().find_map(|l| l.strip_prefix("XDG_CONFIG_HOME=")).unwrap();
+    let settings = fs::read_to_string(Path::new(config).join("glib-2.0/settings/keyfile")).unwrap();
+    assert!(settings.contains("[system/proxy/socks]\nhost='127.0.0.1'\n"), "{settings}");
+    assert!(settings.contains("\n\n[org/gnome/epiphany]\nask-for-default=false\n"), "{settings}");
+}
+
+#[test]
 fn the_local_target_ignores_options_for_the_proxy() {
     let sandbox = Sandbox::new();
     // MiniBrowser can't do --loopback-only with a proxy, and needs none here.
