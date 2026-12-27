@@ -1,12 +1,15 @@
-//! Sessions with a real headless Chromium. They need one installed, so they run only with
+//! Sessions with a real headless Chromium. They need it and openssl installed, so they run only with
 //! `cargo test --test chromium -- --ignored`. REMBRO_TEST_CHROMIUM names the browser, as
 //! --browser does, and `chromium` is the default.
 #![cfg(target_os = "linux")]
 
 mod common;
 
+use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -93,4 +96,61 @@ fn stealth_hides_automation() {
     let script = "[navigator.webdriver, navigator.userAgent.includes('Headless')].join()";
     assert_eq!(page_finds(&[], script), "true%2Ctrue");
     assert_eq!(page_finds(&["--stealth"], script), "false%2Cfalse");
+}
+
+/// Runs openssl in `dir`.
+fn openssl(dir: &Path, args: &[&str]) {
+    let out = Command::new("openssl").args(args).current_dir(dir).output().expect("openssl runs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// An HTTPS server for /page.html whose certificate comes from a CA of its own, `ca.pem`.
+struct HttpsServer(Child);
+
+impl HttpsServer {
+    fn start(dir: &Path, port: u16) -> HttpsServer {
+        fs::write(dir.join("page.html"), "<title>a page over HTTPS</title>").unwrap();
+        fs::write(dir.join("names"), "subjectAltName=DNS:localhost\n").unwrap();
+        let ca = ["-x509", "-days", "2", "-subj", "/CN=rembro test CA", "-keyout", "ca.key", "-out", "ca.pem"];
+        openssl(dir, &[&["req", "-newkey", "rsa:2048", "-nodes"][..], &ca].concat());
+        let request = ["-subj", "/CN=localhost", "-keyout", "key.pem", "-out", "request.pem"];
+        openssl(dir, &[&["req", "-newkey", "rsa:2048", "-nodes"][..], &request].concat());
+        let sign = ["-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2", "-extfile", "names"];
+        openssl(dir, &[&["x509", "-req", "-in", "request.pem", "-out", "cert.pem"][..], &sign].concat());
+        let server = Command::new("openssl")
+            .args(["s_server", "-quiet", "-WWW", "-cert", "cert.pem", "-key", "key.pem", "-accept"])
+            .arg(format!("127.0.0.1:{port}"))
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let server = HttpsServer(server);
+        wait("the HTTPS server", || TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok());
+        server
+    }
+}
+
+impl Drop for HttpsServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// rembro writes the CA into a database that Chromium doesn't document, so a new Chromium can
+/// break this without a change here.
+#[test]
+#[ignore = "needs Chromium"]
+fn a_page_signed_by_the_targets_ca_loads() {
+    for (options, title) in [(&["--trust-target-ca"][..], "a page over HTTPS"), (&[], "Privacy error")] {
+        let sandbox = Sandbox::new();
+        let https_port = free_port();
+        let _server = HttpsServer::start(&sandbox.dir, https_port);
+        let target = format!("exec:env NODE_EXTRA_CA_CERTS={}", sandbox.path("ca.pem").display());
+        let url = format!("https://localhost:{https_port}/page.html");
+        let (session, port) = headless(&sandbox, &target, options, &url);
+        wait_for_title(&session, port, title);
+    }
 }

@@ -1,0 +1,28 @@
+name: Chromium
+
+# rembro relies on parts of Chromium that change without notice, such as the database that
+# --trust-target-ca writes, so this runs when Chromium changes as well as when rembro does.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # The runner image comes with Google Chrome, but not always with the current one.
+      - name: Install the current Google Chrome
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get update
+          sudo apt-get install -y "$RUNNER_TEMP/chrome.deb"
+          google-chrome --version
+      - run: cargo test --test chromium -- --ignored
+        env:
+          REMBRO_TEST_CHROMIUM: google-chrome
