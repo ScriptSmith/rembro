@@ -18,7 +18,7 @@ For `ssh:` targets, the script opens one SSH connection, adds a SOCKS server to 
 
 To find servers, it reads `/proc/net/tcp` and `/proc/net/tcp6` in the target, and requests `/` with curl through the proxy on each listening port below 32768. Ports that answer with HTTP get a tab.
 
-The browser gets the same proxy settings that rembro gives it: Chromium's flags send loopback addresses through the proxy and keep its DNS prefetcher and WebRTC from going around it, and Firefox gets the equivalent prefs in the profile's `user.js`.
+The browser gets the same proxy settings that rembro gives it: Chromium's flags send loopback addresses through the proxy, keep its DNS prefetcher and WebRTC from going around it, and turn Cast off. Firefox gets the equivalent prefs in the profile's `user.js`.
 
 ## Compared with rembro
 

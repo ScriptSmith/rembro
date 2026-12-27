@@ -33,7 +33,7 @@ rembro also configures the browser so that traffic does not go around the proxy:
 
 SOCKS carries only TCP, so QUIC and WebRTC media cannot reach the target. Use `--remote` for those.
 
-`--loopback-only` sends only `localhost`, names under `.localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, 127.0.0.0/8 and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this. WebRTC and HTTP/3 then go from this machine too, as they do in a browser without rembro.
+`--loopback-only` sends only `localhost`, names under `.localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list, and sends 0.0.0.0 and link-local addresses, such as 169.254.169.254, through the target as well. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, 127.0.0.0/8 and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this. WebRTC and HTTP/3 then go from this machine too, as they do in a browser without rembro.
 
 ### The local target
 
@@ -43,7 +43,7 @@ The agent still runs, on this machine. It finds the servers to open, listens for
 
 ### The target's HTTP proxy
 
-By default the agent connects directly from the target and ignores proxy variables in its environment. With `--target-proxy` it tunnels through the target's HTTP proxy with `CONNECT`, the way command-line tools there would. It uses `https_proxy` for every port except 80, which uses `http_proxy`, falls back to `all_proxy`, accepts the upper-case names too, and skips hosts that `no_proxy` matches (host names, domain suffixes, CIDR ranges and `*`). It only understands `http://` proxies, and sends a user name and password in the proxy URL as basic authentication. When the target names no proxy, rembro says that `--target-proxy` changes nothing.
+By default the agent connects directly from the target and ignores proxy variables in its environment. With `--target-proxy` it tunnels through the target's HTTP proxy with `CONNECT`, the way command-line tools there would. It uses `https_proxy` for every port except 80, which uses `http_proxy`, falls back to `all_proxy`, accepts the upper-case names too, and skips hosts that `no_proxy` matches (host names, domain suffixes, CIDR ranges and `*`). `localhost` and other loopback names get no exception of their own, so when `no_proxy` doesn't list them, pages on the target's own servers go to its proxy too, and most proxies can't reach them. It only understands `http://` proxies, and sends a user name and password in the proxy URL as basic authentication. When the target names no proxy, rembro says that `--target-proxy` changes nothing.
 
 Docker sbx sandboxes are an example of why the direct default exists. Their environment names a proxy that intercepts TLS, while direct connections to allowed hosts carry the sites' real certificates and blocked hosts fail to resolve. `--trust-target-ca` makes the browser accept such a proxy's certificates; [Security](security.md#trusting-the-targets-ca-certificates) describes it.
 
