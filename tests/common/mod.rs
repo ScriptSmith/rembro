@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -131,23 +131,28 @@ impl Drop for Sandbox {
 
 /// What a program has written so far to one of its streams.
 #[derive(Clone, Default)]
-pub struct Output(Arc<Mutex<Vec<u8>>>);
+pub struct Output {
+    data: Arc<Mutex<Vec<u8>>>,
+    /// Whether there may be more.
+    open: Arc<AtomicBool>,
+}
 
 impl Output {
     pub fn read(mut from: impl Read + Send + 'static) -> Output {
-        let output = Output::default();
-        let data = output.0.clone();
+        let output = Output { open: Arc::new(true.into()), ..Output::default() };
+        let Output { data, open } = output.clone();
         thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while let Ok(n @ 1..) = from.read(&mut buf) {
                 data.lock().unwrap().extend_from_slice(&buf[..n]);
             }
+            open.store(false, Ordering::SeqCst);
         });
         output
     }
 
     pub fn bytes(&self) -> Vec<u8> {
-        self.0.lock().unwrap().clone()
+        self.data.lock().unwrap().clone()
     }
 
     pub fn text(&self) -> String {
@@ -217,10 +222,14 @@ impl Session {
         assert!(status.success());
     }
 
-    /// Waits for rembro to exit by itself.
+    /// Waits for rembro to exit by itself, and for the tests to have read what it wrote. A program
+    /// that it leaves running can hold its streams open, which they don't wait for.
     pub fn exit(&mut self) -> ExitStatus {
         let status = wait_until(PATIENCE, || self.child.try_wait().unwrap());
-        status.unwrap_or_else(|| panic!("rembro is still running; it said:\n{}", self.stderr.text()))
+        let status = status.unwrap_or_else(|| panic!("rembro is still running; it said:\n{}", self.stderr.text()));
+        let open = || [&self.stdout, &self.stderr].iter().any(|o| o.open.load(Ordering::SeqCst));
+        wait_until(Duration::from_secs(3), || (!open()).then_some(()));
+        status
     }
 
     pub fn running(&mut self) -> bool {

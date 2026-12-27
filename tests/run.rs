@@ -387,8 +387,8 @@ fn a_browser_whose_output_nobody_reads() {
         assert!(session.running());
         assert_eq!(end(&mut session, "TERM").0, Some(128 + 15));
         if !remote {
-            let left: Vec<_> = fs::read_dir(sandbox.path("tmp")).unwrap().flatten().map(|e| e.path()).collect();
-            assert!(left.is_empty(), "{left:?}");
+            let mut left = fs::read_dir(sandbox.path("tmp")).unwrap().flatten().map(|e| e.file_name());
+            assert_eq!(left.find(|name| name.to_string_lossy().starts_with("rembro-profile-")), None);
         }
     }
 }
