@@ -704,11 +704,14 @@ fn socket_dir(runtime: Option<&str>) -> Option<PathBuf> {
         Some(r) if r.starts_with('/') && Path::new(r).is_dir() => Path::new(r).join("rembro"),
         _ => PathBuf::from(format!("/tmp/rembro-{}", sys::uid())),
     };
-    let _ = fs::create_dir(&dir);
-    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    let _ = sys::create_private_dir(&dir);
+    // Checked before its mode changes, since another user can make a link there first.
     let m = fs::symlink_metadata(&dir).ok()?;
     use std::os::unix::fs::MetadataExt;
-    (m.is_dir() && m.uid() == sys::uid() && m.mode() & 0o077 == 0).then_some(dir)
+    if m.is_dir() && m.uid() == sys::uid() {
+        sys::set_mode(&dir, 0o700);
+    }
+    sys::is_private_dir(&dir).then_some(dir)
 }
 
 /// `rembro open [--fallback CMD] URL`, run by the BROWSER and xdg-open commands in the

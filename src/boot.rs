@@ -92,31 +92,35 @@ fn machine_for(uname: &str) -> Option<u16> {
     })
 }
 
-/// A POSIX sh script that runs a cached agent, or receives one on stdin first.
+/// A POSIX sh script that runs a cached agent, or receives one on stdin first. It uses only
+/// directories that are this user's own, since other users can make theirs in /tmp and /dev/shm
+/// first. `-O` is not in POSIX, and a shell without it takes every directory for someone else's.
 fn script(hash: &str, size: usize) -> String {
     format!(
         r#"h={hash}; n={size}; u=$(id -u)
+own() {{ [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]; }} 2>/dev/null
+make() {{ mkdir -p "$1" && own "$1" && chmod 700 "$1"; }} 2>/dev/null
 set -- "${{XDG_CACHE_HOME:-${{HOME:-/nonexistent}}/.cache}}/rembro" "${{TMPDIR:-/tmp}}/rembro-$u" "/dev/shm/rembro-$u"
 for d do
   f=$d/agent-$h
-  if [ -f "$f" ] && [ "$(wc -c <"$f")" -eq "$n" ] && "$f" agent --check 2>/dev/null; then
+  if own "$d" && [ -f "$f" ] && [ "$(wc -c <"$f")" -eq "$n" ] && "$f" agent --check 2>/dev/null; then
     echo rembro-ok; exec "$f" agent
   fi
 done
 echo "rembro-need $(uname -m)"
 t=
 for d do
-  if mkdir -p "$d" 2>/dev/null && chmod 700 "$d" 2>/dev/null && : >"$d/.agent-$h.$$" 2>/dev/null; then
+  if make "$d" && : >"$d/.agent-$h.$$" 2>/dev/null; then
     t=$d/.agent-$h.$$; break
   fi
 done
-if [ -z "$t" ]; then echo "rembro-error no writable directory for the agent in $*"; exit 1; fi
+if [ -z "$t" ]; then echo "rembro-error no directory for the agent: none of $* is this user's own and writable"; exit 1; fi
 head -c "$n" >"$t"
 if [ "$(wc -c <"$t")" -ne "$n" ]; then rm -f "$t"; echo "rembro-error the upload was cut short"; exit 1; fi
 err=
 for d do
   f=$d/agent-$h
-  mkdir -p "$d" 2>/dev/null || continue
+  make "$d" || continue
   if cp "$t" "$f.$$" 2>/dev/null && chmod 700 "$f.$$" && mv -f "$f.$$" "$f"; then
     if e=$("$f" agent --check 2>&1); then
       rm -f "$t"
