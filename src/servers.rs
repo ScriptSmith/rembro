@@ -301,9 +301,11 @@ impl Ports {
         })
     }
 
-    /// What to say about the ports that rembro didn't ask, when nothing else gets a tab.
+    /// What to say about the ports that rembro didn't ask, when nothing else gets a tab. Those
+    /// below 1024, such as SSH's, are not where anyone looks for a development server.
     fn left_out(&self) -> Option<String> {
-        let ports = self.which(|s| matches!(s, State::LeftOut));
+        let mut ports = self.which(|s| matches!(s, State::LeftOut));
+        ports.retain(|&p| p >= 1024);
         (!ports.is_empty()).then(|| {
             let list = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(",");
             format!(
@@ -387,11 +389,11 @@ mod tests {
     #[test]
     fn ports_that_are_left_out_are_named() {
         let mut ports = ports(true);
-        ports.look(&[3000, 40000], true);
+        ports.look(&[22, 3000, 40000], true);
         assert_eq!(ports.left_out(), None);
-        ports.look(&[22, 3000, 9092, 40000], false);
-        let left_out = "did not ask ports 22, 9092, usually a database's or a similar service's; \
-                        for an HTTP server there, pass --ports 22,9092";
+        ports.look(&[22, 3000, 5432, 9092, 40000], false);
+        let left_out = "did not ask ports 5432, 9092, usually a database's or a similar service's; \
+                        for an HTTP server there, pass --ports 5432,9092";
         assert_eq!(ports.left_out().as_deref(), Some(left_out));
     }
 }
