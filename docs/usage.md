@@ -396,7 +396,7 @@ rembro profiles [--prune DAYS]
 
 - Epiphany reads its proxy settings from GSettings, so when it runs here for any target but `local`, rembro gives it a private `XDG_CONFIG_HOME` inside its profile, and it doesn't see your GNOME settings. With `local` it sees them, and as Epiphany keeps its preferences there whatever profile it uses, those you change in its window change for your own Epiphany too.
 - Pages in Epiphany can use WebRTC from this machine, whatever the target, and Epiphany looks up here the names of servers that the target can't reach ([How it works](how-it-works.md#networking-when-the-browser-runs-here)). For a target whose traffic must not leave from this machine, use a Chromium or Firefox browser, or MiniBrowser for WebKit.
-- Opening more pages in a Firefox that runs in the target can fail: on Wayland, Firefox hands pages to its running instance over D-Bus, and containers rarely have a session bus.
+- Opening more pages in a Firefox that runs in the target can fail: on Wayland, and with Firefox 162 on X11 too, Firefox hands pages to its running instance over D-Bus, and containers rarely have a session bus.
 - UDP is not carried, so QUIC and WebRTC media don't go through the target when the browser runs here. Use `--remote` for those. The `local` target has both, since its browser uses this machine's network.
 - The `local` target works only on Linux, because the agent is a Linux program.
 - On Windows, `--trust-target-ca` works with Chromium browsers only, and Firefox on macOS needs `certutil` from Homebrew's `nss` package for it ([Security](security.md#trusting-the-targets-ca-certificates)).
