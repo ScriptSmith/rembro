@@ -300,9 +300,14 @@ fn the_local_target_opens_servers_and_links() {
     wait("the opened link's rembro to exit", || processes(&link).is_empty().then_some(()));
 }
 
-/// Opens a page at app.localhost in a real headless Chromium, and waits for what it reports.
+/// The real browser that `variable` names, or `name`.
+fn real(variable: &str, name: &str) -> String {
+    std::env::var(variable).unwrap_or_else(|_| name.into())
+}
+
+/// Opens a page at app.localhost in a real headless browser, and waits for what it reports.
 /// `script` is an expression whose value it sends.
-fn chromium_reports(target: &str, script: &'static str) -> String {
+fn page_reports(browser: &str, target: &str, script: &'static str) -> String {
     let sandbox = Sandbox::new();
     let (report, wait) = mpsc::channel();
     let server = listen(0, move |mut s| {
@@ -315,10 +320,9 @@ fn chromium_reports(target: &str, script: &'static str) -> String {
             None => respond(&mut s, &format!("<script>(async () => fetch('/report?' + await ({script})))()</script>")),
         }
     });
-    let browser = std::env::var("REMBRO_TEST_CHROMIUM").unwrap_or_else(|_| "chromium".into());
     let debug = format!("--debug={}", free_port());
     let url = format!("http://app.localhost:{}/", server.port());
-    let session = sandbox.rembro(&["--browser", &browser, "--headless", &debug, target, &url]);
+    let session = sandbox.rembro(&["--browser", browser, "--headless", &debug, target, &url]);
     let found = wait.recv_timeout(PATIENCE);
     found.unwrap_or_else(|_| panic!("{url} did not load; rembro said:\n{}", session.stderr.text()))
 }
@@ -326,23 +330,44 @@ fn chromium_reports(target: &str, script: &'static str) -> String {
 #[test]
 #[ignore = "needs Chromium"]
 fn app_localhost_loads_in_chromium() {
+    let chromium = real("REMBRO_TEST_CHROMIUM", "chromium");
     for target in ["local", "exec:env"] {
-        assert_eq!(chromium_reports(target, "location.hostname"), "app.localhost", "{target}");
+        assert_eq!(page_reports(&chromium, target, "location.hostname"), "app.localhost", "{target}");
     }
 }
 
-/// How many addresses WebRTC finds to send media from.
-const CANDIDATES: &str = "new Promise(done => {
-  const pc = new RTCPeerConnection();
-  let found = 0;
-  pc.onicecandidate = e => e.candidate ? found++ : done(found);
-  pc.createDataChannel('');
-  pc.setLocalDescription();
-})";
+/// How many addresses WebRTC finds to send media from, in the page and in a frame that loads
+/// nothing.
+const CANDIDATES: &str = "(async () => {
+  const frame = document.createElement('iframe');
+  document.documentElement.append(frame);
+  const found = [window, frame.contentWindow].map(where => new Promise(done => {
+    const pc = new where.RTCPeerConnection();
+    let found = 0;
+    pc.onicecandidate = e => {
+      if (!e.candidate) done(found);
+      else if (e.candidate.candidate) found++;
+    };
+    pc.createDataChannel('');
+    pc.setLocalDescription();
+  }));
+  return (await Promise.all(found)).join();
+})()";
+
+fn webrtc_goes_around_no_proxy(browser: &str) {
+    assert_eq!(page_reports(browser, "exec:env", CANDIDATES), "0,0");
+    let here = page_reports(browser, "local", CANDIDATES);
+    assert!(here.split(',').all(|found| found != "0"), "{here}");
+}
 
 #[test]
 #[ignore = "needs Chromium"]
-fn webrtc_goes_around_no_proxy() {
-    assert_eq!(chromium_reports("exec:env", CANDIDATES), "0");
-    assert_ne!(chromium_reports("local", CANDIDATES), "0");
+fn webrtc_goes_around_no_proxy_in_chromium() {
+    webrtc_goes_around_no_proxy(&real("REMBRO_TEST_CHROMIUM", "chromium"));
+}
+
+#[test]
+#[ignore = "needs Firefox"]
+fn webrtc_goes_around_no_proxy_in_firefox() {
+    webrtc_goes_around_no_proxy(&real("REMBRO_TEST_FIREFOX", "firefox"));
 }

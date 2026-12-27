@@ -27,13 +27,13 @@ With the `local` target, the browser that rembro starts is already on the right 
 rembro also configures the browser so that traffic does not go around the proxy:
 
 - Chromium gets `--proxy-server` and a `--proxy-bypass-list` that sends loopback addresses through the proxy too. `--host-resolver-rules` stop its DNS prefetcher from resolving names locally, and WebRTC is limited to proxied connections.
-- Firefox gets prefs in `user.js`. It resolves names through the proxy, sends `localhost` through it, has DNS over HTTPS, DNS prefetching, HTTP/3 and direct failover turned off, and keeps WebRTC to the proxy.
+- Firefox gets prefs in `user.js`. It resolves names through the proxy, sends `localhost` through it, has DNS over HTTPS, DNS prefetching, HTTP/3 and direct failover turned off, and keeps WebRTC to the proxy in every page and frame.
 - Epiphany follows GNOME's proxy settings, so rembro gives it a private GSettings keyfile in its profile that names the SOCKS server. GLib reads those settings only on GNOME, so rembro sets `XDG_CURRENT_DESKTOP=GNOME` for it on every desktop.
 - MiniBrowser gets `--proxy`.
 
 SOCKS carries only TCP, so QUIC and WebRTC media cannot reach the target. Use `--remote` for those.
 
-`--loopback-only` sends only `localhost`, names under `.localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, `127.*` and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this.
+`--loopback-only` sends only `localhost`, names under `.localhost`, 127.0.0.0/8 and `::1` through the target, and everything else connects from this machine. Chromium does this with its bypass list. Firefox and Epiphany get a PAC file, `rembro.pac` in the profile, that sends `localhost`, `*.localhost`, `127.*` and `::1` to the SOCKS server and everything else direct. MiniBrowser has no way to do this. WebRTC and HTTP/3 then go from this machine too, as they do in a browser without rembro.
 
 ### The local target
 

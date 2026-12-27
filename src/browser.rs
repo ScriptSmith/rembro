@@ -788,7 +788,8 @@ fn build(p: &Plan) -> Result<Launch, String> {
                         ("network.trr.mode", "5".into()),
                         ("network.dns.disablePrefetch", "true".into()),
                         ("network.http.http3.enable", "false".into()),
-                        ("media.peerconnection.ice.proxy_only_if_behind_proxy", "true".into()),
+                        // proxy_only_if_behind_proxy misses the frames that load nothing, such as srcdoc.
+                        ("media.peerconnection.ice.proxy_only", "true".into()),
                     ]);
                 }
             }
@@ -1147,17 +1148,32 @@ mod tests {
         assert_eq!(l.stealth, ["leaves out --disable-gpu"]);
     }
 
+    fn user_js(l: &Launch) -> String {
+        match &l.files.last().unwrap().1 {
+            Edit::Block(b) => b.clone(),
+            Edit::Replace(_) => panic!("user.js is a block"),
+        }
+    }
+
+    #[test]
+    fn firefox_prefs() {
+        let b = Resolved { name: "firefox".into(), family: Family::Firefox, path: "/usr/bin/firefox".into() };
+        let proxied = plan(&b, &[]);
+        let loopback = Plan { net: Net::Proxy { socks_port: 1080, loopback_only: true }, ..proxied };
+        let local = Plan { net: Net::Local, ..proxied };
+        let has = |p: &Plan, pref: &str| user_js(&launch(p).unwrap()).contains(&format!("user_pref({pref});\n"));
+        // With --loopback-only, WebRTC goes from this machine, as pages' other traffic does.
+        let webrtc = "\"media.peerconnection.ice.proxy_only\", true";
+        assert!(has(&proxied, webrtc) && !has(&loopback, webrtc) && !has(&local, webrtc));
+    }
+
     #[test]
     fn stealth_firefox_prefs() {
         let b = Resolved { name: "firefox".into(), family: Family::Firefox, path: "/usr/bin/firefox".into() };
-        let block = |l: &Launch| match &l.files.last().unwrap().1 {
-            Edit::Block(b) => b.clone(),
-            Edit::Replace(_) => panic!("user.js is a block"),
-        };
         let st =
             Stealth { language: Some("de-DE".into()), timezone: Some("Europe/Berlin".into()), ..Default::default() };
         let l = launch(&Plan { stealth: Some(&st), ..plan(&b, &[]) }).unwrap();
-        let prefs = block(&l);
+        let prefs = user_js(&l);
         assert!(prefs.contains("user_pref(\"intl.locale.requested\", \"de-DE\");\n"));
         assert!(prefs.contains("user_pref(\"intl.accept_languages\", \"de-DE, de, en-US, en\");\n"));
         assert!(prefs.contains("user_pref(\"network.http.http3.enable\", false);"));
@@ -1166,12 +1182,12 @@ mod tests {
 
         // A later session without --stealth takes the language back out of prefs.js, unless
         // the browser changed it since.
-        let user_js = apply_block(None, &prefs);
-        let plain = block(&launch(&plan(&b, &[])).unwrap());
+        let earlier = apply_block(None, &prefs);
+        let plain = user_js(&launch(&plan(&b, &[])).unwrap());
         let prefs_js = "user_pref(\"a\", 1);\nuser_pref(\"intl.accept_languages\", \"de-DE, de, en-US, en\");\n\
                         user_pref(\"intl.locale.requested\", \"fr\");\nuser_pref(\"network.proxy.type\", 1);\n";
         assert_eq!(
-            forget_prefs(prefs_js, Some(&user_js), &plain).unwrap(),
+            forget_prefs(prefs_js, Some(&earlier), &plain).unwrap(),
             "user_pref(\"a\", 1);\nuser_pref(\"intl.locale.requested\", \"fr\");\nuser_pref(\"network.proxy.type\", 1);\n"
         );
         assert_eq!(forget_prefs(prefs_js, Some(&apply_block(None, &plain)), &plain), None);
