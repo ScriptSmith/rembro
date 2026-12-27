@@ -613,7 +613,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
                     s,
                     // The agent ends the browser itself when its connection closes.
                     |e| {
-                        matches!(e, HostEvent::AgentClosed)
+                        matches!(e, HostEvent::AgentClosed(_))
                             || matches!(e, HostEvent::Agent(Event::Exited { proc: p, .. }) if *p == proc)
                     },
                     |sig| {
@@ -622,7 +622,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
                 );
                 return Ok(128 + sig);
             }
-            Ok(HostEvent::AgentClosed) | Err(_) => {
+            Ok(HostEvent::AgentClosed(_)) | Err(_) => {
                 eprintln!("rembro: the connection to {} closed", s.label);
                 return Ok(1);
             }

@@ -7,8 +7,10 @@ mod common;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
 
-use common::{Sandbox, exists, wait};
+use common::{Sandbox, exists, get, http_server, wait};
 
 /// The agent that a session has put in `dir`.
 fn agent_in(dir: PathBuf) -> PathBuf {
@@ -150,4 +152,73 @@ fn rembro_says_when_the_agent_can_go_nowhere() {
     let mut session = sandbox.rembro(&[&format!("exec:{target}"), "http://localhost:1"]);
     assert_eq!(session.exit().code(), Some(1));
     session.stderr.wait_for("no directory for the agent");
+}
+
+/// A target that counts its connections. `cases` are the arms of a shell `case` on the number of
+/// each one, from 1, for those that don't last. The agent's own command is in "$@".
+fn counting_target(sandbox: &Sandbox, cases: &str) -> String {
+    let dir = sandbox.dir.display();
+    let target = sandbox.script(
+        "target",
+        &format!(
+            "#!/bin/bash\n\
+             n=1\n\
+             while ! mkdir {dir}/connection-$n 2>/dev/null; do n=$((n + 1)); done\n\
+             cd {dir}/connection-$n && echo $$ >pid && exec 3<&0\n\
+             case $n in\n{cases}\nesac\n\
+             exec \"$@\"\n"
+        ),
+    );
+    format!("exec:{target}")
+}
+
+fn connections(sandbox: &Sandbox) -> usize {
+    (1..).take_while(|n| exists(&sandbox.path(&format!("connection-{n}")))).count()
+}
+
+/// Ends the target's `n`th connection by killing the agent.
+fn drop_connection(sandbox: &Sandbox, n: usize) {
+    let pid = sandbox.path(&format!("connection-{n}/pid"));
+    let pid: i32 = wait("a connection", || fs::read_to_string(&pid).ok()?.trim().parse().ok());
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+}
+
+#[test]
+fn a_connection_that_fails_as_it_starts_leaves_one_reconnect_running() {
+    let sandbox = Sandbox::new();
+    let server = http_server(0, Duration::ZERO, "still here");
+    // The second connection ends once the agent has said that it runs.
+    let target = counting_target(&sandbox, "2) head -n 2 < <(exec \"$@\" <&3); exit 1;;");
+    let session = sandbox.rembro(&["--ports", "none", &target, "http://localhost:1"]);
+    session.launch(1);
+    drop_connection(&sandbox, 1);
+    session.stderr.wait_for("rembro: reconnected");
+    // Two reconnects at once would each keep replacing the other's connection.
+    thread::sleep(Duration::from_secs(4));
+    assert_eq!(connections(&sandbox), 3, "{}", session.stderr.text());
+    assert_eq!(session.stderr.text().matches("lost the connection").count(), 1, "{}", session.stderr.text());
+    assert!(get(session.connect("localhost", server.port()).unwrap(), "localhost", "/").ends_with("still here"));
+}
+
+#[test]
+fn a_connection_that_ends_as_it_comes_into_use_is_replaced() {
+    let sandbox = Sandbox::new();
+    let server = http_server(0, Duration::ZERO, "still here");
+    // These connections pass on the agent's first two lines and its first answer, a header of 9
+    // bytes that ends in the length of the rest, and then end.
+    let target = counting_target(
+        &sandbox,
+        "2|3|4|5) mkfifo out; \"$@\" <&3 >out & exec 3<&- <out\n\
+         take() { dd bs=1 count=$1 2>/dev/null; }\n\
+         take 40; take 9 >header; cat header; take $((16#$(od -An -tx1 -j5 header | tr -d ' ')))\n\
+         exit;;",
+    );
+    let session = sandbox.rembro(&["--ports", "none", &target, "http://localhost:1"]);
+    session.launch(1);
+    drop_connection(&sandbox, 1);
+    wait("a connection that lasts", || {
+        let response = get(session.connect("localhost", server.port()).ok()?, "localhost", "/");
+        response.ends_with("still here").then_some(())
+    });
+    assert_eq!(connections(&sandbox), 6, "{}", session.stderr.text());
 }

@@ -516,7 +516,7 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
                 host::wait_exit(s, |e| matches!(e, HostEvent::BrowserExited(..)), term);
                 return Ok(128 + sig);
             }
-            Ok(HostEvent::AgentClosed) => {
+            Ok(HostEvent::AgentClosed(_)) => {
                 eprintln!("rembro: lost the connection to {}; reconnecting while the browser stays open", s.label);
                 if debug.is_some() {
                     s.forward(DEBUG_ID, Endpoint::Pending("rembro is reconnecting"));

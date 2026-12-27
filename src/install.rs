@@ -81,7 +81,7 @@ pub fn run(i: &Install, s: &Session) -> Result<i32, String> {
                 let _ = s.call::<serde_json::Value>(&Call::Kill { proc, signal: sys::SIGTERM });
                 return Ok(128 + sig);
             }
-            Ok(HostEvent::AgentClosed) | Err(_) => return Err(format!("the connection to {} closed", s.label)),
+            Ok(HostEvent::AgentClosed(_)) | Err(_) => return Err(format!("the connection to {} closed", s.label)),
             Ok(_) => {}
         }
     }

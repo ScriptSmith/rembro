@@ -1,5 +1,6 @@
 //! rembro's side of a session: the agent connection, forwards, signals and shared steps.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -7,8 +8,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvError, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,7 +33,8 @@ pub const PULSE_ID: u32 = 4;
 
 pub enum HostEvent {
     Agent(Event),
-    AgentClosed,
+    /// The connection with this ID ended.
+    AgentClosed(u32),
     Signal(i32),
     BrowserExited(Option<i32>, Option<i32>),
     /// The port watcher found a new HTTP server.
@@ -56,9 +58,58 @@ pub enum Endpoint {
     Pending(&'static str),
 }
 
+/// The session's events. The end of a connection counts only while the session uses it, so
+/// `recv` leaves out those of connections that failed as they started or were replaced.
+pub struct Events {
+    from: Receiver<HostEvent>,
+    /// The connection in use.
+    link: Cell<u32>,
+    /// Other connections that have ended, one of which may still be about to be used.
+    ended: RefCell<Vec<u32>>,
+}
+
+impl Events {
+    pub fn recv(&self) -> Result<HostEvent, RecvError> {
+        loop {
+            if let Some(e) = self.current(self.from.recv()?) {
+                return Ok(e);
+            }
+        }
+    }
+
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<HostEvent, RecvTimeoutError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Some(e) = self.current(self.from.recv_timeout(left)?) {
+                return Ok(e);
+            }
+        }
+    }
+
+    fn current(&self, event: HostEvent) -> Option<HostEvent> {
+        match event {
+            HostEvent::AgentClosed(link) if link != self.link.get() => {
+                self.ended.borrow_mut().push(link);
+                None
+            }
+            e => Some(e),
+        }
+    }
+
+    /// Takes `link` as the connection in use, and returns whether it has already ended.
+    fn switch(&self, link: u32) -> bool {
+        self.link.set(link);
+        self.ended.take().contains(&link)
+    }
+}
+
+/// Answers the agent on one connection. The copies for a session's connections share its forwards.
+#[derive(Clone)]
 pub struct HostHandler {
-    forwards: Mutex<HashMap<u32, Endpoint>>,
+    forwards: Arc<Mutex<HashMap<u32, Endpoint>>>,
     events: Sender<HostEvent>,
+    link: u32,
 }
 
 impl HostHandler {
@@ -111,7 +162,7 @@ impl Handler for HostHandler {
     }
 
     fn closed(&self) {
-        let _ = self.events.send(HostEvent::AgentClosed);
+        let _ = self.events.send(HostEvent::AgentClosed(self.link));
     }
 }
 
@@ -167,15 +218,19 @@ fn with_host_port(head: &[u8], from: u16, to: u16) -> Vec<u8> {
 
 /// One connection to an agent: its mux and the transport process carrying it.
 pub struct Link {
+    id: u32,
     mux: Arc<Mux>,
     child: Child,
     info: Info,
 }
 
 impl Link {
-    fn start(target: &Target, bin: &AgentBin, handler: &Arc<HostHandler>, verbose: bool) -> Result<Link, String> {
+    fn start(target: &Target, bin: &AgentBin, handler: &HostHandler, verbose: bool) -> Result<Link, String> {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let started = boot::start(target, bin, verbose)?;
-        let mux = Mux::start(started.stdout, started.stdin, handler.clone(), false);
+        let handler = HostHandler { link: id, ..handler.clone() };
+        let mux = Mux::start(started.stdout, started.stdin, Arc::new(handler), false);
         let mut child = started.child;
         let info: Info = match mux.call(&Call::Info) {
             Ok(i) => i,
@@ -195,7 +250,7 @@ impl Link {
                 info.protocol
             ));
         }
-        Ok(Link { mux, child, info })
+        Ok(Link { id, mux, child, info })
     }
 
     fn close(mut self) {
@@ -229,7 +284,7 @@ pub struct Session {
     pub conn: Arc<Conn>,
     link: Mutex<Option<Link>>,
     pub handler: Arc<HostHandler>,
-    pub events: Receiver<HostEvent>,
+    pub events: Events,
     pub sender: Sender<HostEvent>,
     pub info: Info,
     pub target: Target,
@@ -240,6 +295,7 @@ pub struct Session {
     pub quiet: bool,
     /// Tells background threads (the port watcher, reconnects) to stop.
     pub stopping: Arc<AtomicBool>,
+    reconnecting: Cell<bool>,
 }
 
 impl Session {
@@ -251,8 +307,12 @@ impl Session {
         self.conn.call(call)
     }
 
-    /// Starts connecting again in the background; a `HostEvent::Reconnected` follows.
+    /// Starts connecting again in the background, unless that is under way; a
+    /// `HostEvent::Reconnected` follows.
     pub fn reconnect(&self) {
+        if self.reconnecting.replace(true) {
+            return;
+        }
         let (target, bin, handler, tx, stop) =
             (self.target.clone(), self.bin.clone(), self.handler.clone(), self.sender.clone(), self.stopping.clone());
         let (label, verbose) = (self.label.clone(), self.verbose);
@@ -285,6 +345,10 @@ impl Session {
 
     /// Swaps in a new connection from `reconnect`.
     pub fn install(&self, link: Box<Link>) {
+        self.reconnecting.set(false);
+        if self.events.switch(link.id) {
+            let _ = self.sender.send(HostEvent::AgentClosed(link.id));
+        }
         *self.conn.0.write().unwrap() = link.mux.clone();
         if let Some(old) = self.link.lock().unwrap().replace(*link) {
             thread::spawn(move || old.close());
@@ -317,7 +381,7 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
         let _ = signals.lock().unwrap().send(HostEvent::Signal(sig));
     });
     let bin = Arc::new(AgentBin::load(common.agent.as_deref(), common.verbose)?);
-    let handler = Arc::new(HostHandler { forwards: Mutex::new(HashMap::new()), events: tx.clone() });
+    let handler = Arc::new(HostHandler { forwards: Arc::default(), events: tx.clone(), link: 0 });
     let link = Link::start(&target, &bin, &handler, common.verbose)?;
     let info = link.info.clone();
     if common.verbose {
@@ -332,9 +396,9 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
     READY.store(true, Ordering::SeqCst);
     Ok(Session {
         conn: Arc::new(Conn(RwLock::new(link.mux.clone()))),
+        events: Events { from: rx, link: Cell::new(link.id), ended: RefCell::default() },
         link: Mutex::new(Some(link)),
         handler,
-        events: rx,
         sender: tx,
         info,
         target,
@@ -343,6 +407,7 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
         verbose: common.verbose,
         quiet: common.quiet,
         stopping: Arc::new(AtomicBool::new(false)),
+        reconnecting: Cell::new(false),
     })
 }
 
@@ -535,6 +600,28 @@ pub fn relay_output(stream: u8, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ends_of_connections() {
+        let (tx, rx) = mpsc::channel();
+        let events = Events { from: rx, link: Cell::new(1), ended: RefCell::default() };
+        let next = || match events.recv_timeout(Duration::ZERO) {
+            Ok(HostEvent::AgentClosed(link)) => Some(link),
+            _ => None,
+        };
+        // The connection in use ends, and so do two that never came into use.
+        for link in [2, 1, 3] {
+            tx.send(HostEvent::AgentClosed(link)).unwrap();
+        }
+        assert_eq!((next(), next()), (Some(1), None));
+        assert!(!events.switch(4));
+        tx.send(HostEvent::AgentClosed(4)).unwrap();
+        assert_eq!(next(), Some(4));
+        // The next one ends before it comes into use.
+        tx.send(HostEvent::AgentClosed(5)).unwrap();
+        assert_eq!(next(), None);
+        assert!(events.switch(5));
+    }
 
     #[test]
     fn host_port() {
