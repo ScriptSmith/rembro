@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::browser::{Os, Resolved};
+use crate::host::Limiter;
 use crate::mux::{Handler, Mux, Sock};
 use crate::proto::{Addr, Call, Event, Info, Open, Opened, PROTOCOL, ProfileSpec};
 use crate::{profile, sys, util};
@@ -80,6 +81,7 @@ pub fn main(args: &[String]) -> ! {
         restores: Mutex::new(Vec::new()),
         ports: Mutex::new(HashMap::new()),
         shim: Mutex::new(None),
+        limiter: Mutex::new(Limiter::for_agent()),
         took_over: AtomicBool::new(false),
         next_proc: AtomicU32::new(1),
         target_proxy: AtomicBool::new(false),
@@ -112,6 +114,8 @@ struct Agent {
     /// The directory with the BROWSER and xdg-open commands, and the socket they send URLs to,
     /// once `Call::Shim` set them up.
     shim: Mutex<Option<(PathBuf, PathBuf)>>,
+    /// Counts the pages passed on to rembro.
+    limiter: Mutex<Limiter>,
     /// Whether this agent ended the one that its session had before.
     took_over: AtomicBool,
     next_proc: AtomicU32,
@@ -413,11 +417,13 @@ impl Agent {
             // The next agent waits for the end of this connection, which comes as this one exits.
             std::mem::forget(s);
             return;
-        } else if util::is_web_url(&line) {
+        } else if !util::is_web_url(&line) {
+            "only http and https URLs can be opened\n"
+        } else if !self.limiter.lock().unwrap().allow() {
+            "the page stays closed, since rembro opens at most ten in ten seconds\n"
+        } else {
             mux.event(&Event::Open { url: line });
             "ok\n"
-        } else {
-            "only http and https URLs can be opened\n"
         };
         let _ = (&s).write_all(reply.as_bytes());
     }
@@ -767,13 +773,19 @@ pub fn open_main(args: &[String]) -> ! {
     if let [url] = args
         && util::is_web_url(url)
     {
+        // The real CMD is only for when there is no session. Where a session refuses the page, it
+        // would open somewhere other than the pages before it.
         match send_url(url) {
-            Ok(()) => std::process::exit(0),
-            Err(e) if fallback.is_none() => {
+            Some(Ok(())) => std::process::exit(0),
+            Some(Err(e)) => {
                 eprintln!("rembro-open: {e}");
                 std::process::exit(1);
             }
-            Err(_) => {}
+            None if fallback.is_none() => {
+                eprintln!("rembro-open: no rembro session is running for this user");
+                std::process::exit(1);
+            }
+            None => {}
         }
     }
     if let Some(cmd) = fallback {
@@ -873,16 +885,23 @@ fn end_agent_of(session: &str) -> bool {
     })
 }
 
-fn send_url(url: &str) -> Result<(), String> {
+/// Hands a URL to a session, and returns None if there is none to take it.
+fn send_url(url: &str) -> Option<Result<(), String>> {
     for path in sockets() {
         let Some(mut s) = connect_socket(&path) else { continue };
         let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-        s.write_all(format!("{url}\n").as_bytes()).map_err(|e| e.to_string())?;
+        if writeln!(s, "{url}").is_err() {
+            continue;
+        }
         let mut reply = String::new();
         let _ = s.read_to_string(&mut reply);
-        return if reply.trim() == "ok" { Ok(()) } else { Err(reply.trim().to_string()) };
+        return Some(match reply.trim() {
+            "ok" => Ok(()),
+            "" => Err("the rembro session did not answer".into()),
+            why => Err(why.into()),
+        });
     }
-    Err("no rembro session is running for this user".into())
+    None
 }
 
 /// Classifies a connection error with a prefix rembro maps to a SOCKS reply.

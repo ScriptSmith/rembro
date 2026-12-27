@@ -524,23 +524,37 @@ pub fn take_urls(s: &Session, headless: bool) -> Result<(), String> {
     }
 }
 
-/// Limits how often programs in the target can open tabs.
-pub struct Limiter(VecDeque<Instant>);
+/// Limits how often programs in the target can open pages. The agent allows ten in ten seconds,
+/// and tells a program when it opens no more. A compromised target could skip that, so rembro has
+/// a limit too, of twice as many: pages that the agent let through arrive closer together when the
+/// connection holds the first ones up, and must still open.
+pub struct Limiter {
+    most: usize,
+    opened: VecDeque<Instant>,
+}
 
 impl Limiter {
     pub fn new() -> Limiter {
-        Limiter(VecDeque::new())
+        Limiter { most: 20, opened: VecDeque::new() }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn for_agent() -> Limiter {
+        Limiter { most: 10, opened: VecDeque::new() }
     }
 
     pub fn allow(&mut self) -> bool {
-        let now = Instant::now();
-        while self.0.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(10)) {
-            self.0.pop_front();
+        self.allow_at(Instant::now())
+    }
+
+    fn allow_at(&mut self, now: Instant) -> bool {
+        while self.opened.front().is_some_and(|t| now.duration_since(*t) > Duration::from_secs(10)) {
+            self.opened.pop_front();
         }
-        if self.0.len() >= 10 {
+        if self.opened.len() >= self.most {
             return false;
         }
-        self.0.push_back(now);
+        self.opened.push_back(now);
         true
     }
 }
@@ -626,6 +640,30 @@ mod tests {
         tx.send(HostEvent::AgentClosed(5)).unwrap();
         assert_eq!(next(), None);
         assert!(events.switch(5));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn limits() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut agent = Limiter::for_agent();
+        assert_eq!((0..15).filter(|_| agent.allow_at(at(0))).count(), 10);
+        assert!(!agent.allow_at(at(10_000)) && agent.allow_at(at(10_001)));
+        let mut rembro = Limiter::new();
+        assert_eq!((0..50).filter(|_| rembro.allow_at(at(0))).count(), 20);
+        // Whatever the agent lets through opens here, with up to ten seconds on the way.
+        for step in [1, 70, 990, 1_010, 5_003] {
+            let (mut agent, mut rembro) = (Limiter::for_agent(), Limiter::new());
+            let mut arrived = 0;
+            for (i, sent) in (0..200_000).step_by(step).enumerate() {
+                let delay = [10_000, 0, 9_999, 300][i / 7 % 4];
+                if agent.allow_at(at(sent)) {
+                    arrived = arrived.max(sent + delay);
+                    assert!(rembro.allow_at(at(arrived)), "step {step}, sent at {sent}");
+                }
+            }
+        }
     }
 
     #[test]

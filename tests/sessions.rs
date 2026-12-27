@@ -5,13 +5,14 @@
 mod common;
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{PATIENCE, Sandbox, Session, exists, free_port, get, http_server, wait, wait_until};
 
@@ -362,4 +363,56 @@ fn rembro_waits_for_a_debugging_port_that_it_can_not_take_over() {
     end_first_agent(&sandbox);
     session.stderr.wait_for("is back on port");
     wait_for_devtools(&session, port);
+}
+
+#[test]
+fn rembro_open_fails_for_the_pages_that_stay_closed() {
+    let sandbox = Sandbox::new();
+    let session = sandbox.rembro(&["exec:env", "http://localhost:1"]);
+    session.launch(1);
+    let start = Instant::now();
+    let open = |n| {
+        let mut command = sandbox.command(sandbox.path("cache/rembro/bin/rembro-open"));
+        command.arg(format!("http://localhost:1/{n}")).stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let calls: Vec<_> = (0..15).map(open).collect();
+    let results: Vec<_> = calls.into_iter().map(|c| c.wait_with_output().unwrap()).collect();
+    let opened = results.iter().filter(|r| r.status.success()).count();
+    // Fifteen calls that take longer than the limit's ten seconds can all succeed.
+    assert!(opened == 10 || start.elapsed() > Duration::from_secs(10), "{opened} pages opened");
+    for refused in results.iter().filter(|r| !r.status.success()) {
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(said.contains("at most ten in ten seconds"), "{said}");
+    }
+    let pages = || session.pages().len() - 1;
+    wait("the pages", || (pages() >= opened).then_some(()));
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(pages(), opened);
+}
+
+#[test]
+fn the_xdg_open_command_keeps_a_refused_page_from_the_targets_own() {
+    let sandbox = Sandbox::new();
+    let mut session = sandbox.rembro(&["run", "--display", "none", "exec:env", "true"]);
+    assert!(session.exit().success(), "{}", session.stderr.text());
+    fs::create_dir(sandbox.path("bin")).unwrap();
+    sandbox.script("bin/xdg-open", "#!/bin/sh\necho \"opened $1\"\n");
+    // A session that takes no pages.
+    let listener = UnixListener::bind(sandbox.path("run/rembro/open-1.sock")).unwrap();
+    thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&s).read_line(&mut line);
+            let _ = s.write_all(b"no more pages\n");
+        }
+    });
+    let output = sandbox
+        .command(sandbox.path("cache/rembro/bin/xdg-open"))
+        .env("PATH", sandbox.path("bin"))
+        .arg("http://localhost:1/")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "rembro-open: no more pages\n");
 }
