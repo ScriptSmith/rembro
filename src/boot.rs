@@ -107,7 +107,6 @@ for d do
     echo rembro-ok; exec "$f" agent
   fi
 done
-echo "rembro-need $(uname -m)"
 t=
 for d do
   if make "$d" && (: >"$d/.agent-$h.$$") 2>/dev/null; then
@@ -115,6 +114,7 @@ for d do
   fi
 done
 if [ -z "$t" ]; then echo "rembro-error no directory for the agent: none of $* is this user's own and writable"; exit 1; fi
+echo "rembro-need $(uname -m)"
 head -c "$n" >"$t"
 if [ "$(wc -c <"$t")" -ne "$n" ]; then rm -f "$t"; echo "rembro-error the upload was cut short"; exit 1; fi
 err=
@@ -130,6 +130,7 @@ for d do
     [ -n "$err" ] || err=${{e:-it exited with an error}}
     rm -f "$f"
   else
+    [ -n "$err" ] || err="it can't be copied to $d"
     rm -f "$f.$$"
   fi
 done

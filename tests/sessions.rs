@@ -142,3 +142,12 @@ fn the_xdg_open_command_passes_other_things_to_the_targets_own() {
         assert_eq!(String::from_utf8_lossy(&command.output().unwrap().stdout), format!("opened {what}\n"));
     }
 }
+
+#[test]
+fn rembro_says_when_the_agent_can_go_nowhere() {
+    let sandbox = Sandbox::new();
+    let target = sandbox.script("target", "#!/bin/bash\nmkdir() { false; }\neval \"$3\"\n");
+    let mut session = sandbox.rembro(&[&format!("exec:{target}"), "http://localhost:1"]);
+    assert_eq!(session.exit().code(), Some(1));
+    session.stderr.wait_for("no directory for the agent");
+}
