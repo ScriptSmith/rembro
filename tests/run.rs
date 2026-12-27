@@ -357,13 +357,16 @@ fn a_browser_in_the_target() {
 
 #[test]
 fn a_browser_whose_output_nobody_reads() {
-    for message in [false, true] {
+    for (remote, message) in [(true, false), (true, true), (false, false), (false, true)] {
         let sandbox = Sandbox::new();
         sandbox.script("fake-chromium", "#!/bin/sh\n: >\"$FAKE_BROWSER_DIR/started\"\nexec yes >&2\n");
         let (_reader, writer) = std::io::pipe().unwrap();
         let port = free_port();
         let ports = format!("--ports={port}");
-        let args = ["--remote", "--display=none", "--no-audio", "--watch", &ports, "exec:env", "http://localhost:1"];
+        let mut args = vec!["--watch", &ports, "exec:env", "http://localhost:1"];
+        if remote {
+            args.extend(["--remote", "--display=none", "--no-audio"]);
+        }
         let mut session = sandbox.rembro_with(&args, |cmd| {
             cmd.stderr(writer);
         });
@@ -383,5 +386,9 @@ fn a_browser_whose_output_nobody_reads() {
         }
         assert!(session.running());
         assert_eq!(end(&mut session, "TERM").0, Some(128 + 15));
+        if !remote {
+            let left: Vec<_> = fs::read_dir(sandbox.path("tmp")).unwrap().flatten().map(|e| e.path()).collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
     }
 }

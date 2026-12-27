@@ -445,6 +445,14 @@ pub fn until_signal<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + S
     Err("rembro is ending".into())
 }
 
+/// Prints a message, unless a signal comes while nobody reads stderr.
+pub fn say(message: String) {
+    let _ = until_signal(move || {
+        eprintln!("{message}");
+        Ok(())
+    });
+}
+
 fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
     let target = Target::parse(target_arg)?;
     if target == Target::Local && !cfg!(target_os = "linux") {

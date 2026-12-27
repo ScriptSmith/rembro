@@ -17,6 +17,12 @@ use crate::target::Target;
 use crate::util::{self, PortSpec};
 use crate::{label, profile, socks, stealth, sys};
 
+/// The browser shares rembro's stderr and can fill it when nobody reads it. A message then has
+/// to let go when a signal comes, or the browser and its profile would stay.
+macro_rules! eprintln {
+    ($($message:tt)*) => { host::say(format!($($message)*)) };
+}
+
 /// Removes a directory when dropped.
 pub struct TempDir(pub PathBuf);
 
