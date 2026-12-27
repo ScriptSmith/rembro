@@ -262,11 +262,52 @@ fn a_profile_open_in_another_session_is_refused() {
     refused.stderr.wait_for("is open in a rembro session for exec:env");
     drop(other);
 
-    // Such as the browser of a session that was killed, whose proxy is gone.
+    // Someone started a browser by hand on a profile that rembro keeps.
     fs::write(profile.join("rembro-profile"), "").unwrap();
     let mut refused = sandbox.rembro(&["--profile", path, "local", "http://localhost:2"]);
     assert_eq!(refused.exit().code(), Some(1));
     refused.stderr.wait_for("might not load from this machine's network");
+}
+
+/// Locks its profile as Chromium or Firefox does, and stays running with its arguments.
+const BROWSER_THAT_LOCKS: &str = r#"#!/bin/sh
+case $1 in
+  --user-data-dir=*) ln -s "$(cat /proc/sys/kernel/hostname)-$$" "${1#*=}/SingletonLock" ;;
+  *) ln -s "127.0.0.1:+$$" "$2/lock" ;;
+esac
+exec sh -c 'sleep 600; :' "$@"
+"#;
+
+#[test]
+fn a_browser_left_by_a_killed_session_is_refused() {
+    for (name, lock) in [("own-chromium", "SingletonLock"), ("own-firefox", "lock")] {
+        let sandbox = Sandbox::new();
+        let profile = own_profile(&sandbox, "mine");
+        let lock = profile.join(lock);
+        let path = profile.to_str().unwrap();
+        let browser = sandbox.script(name, BROWSER_THAT_LOCKS);
+        let mut session =
+            sandbox.rembro(&["-b", &browser, "--profile", path, "--force-profile", "exec:env", "http://localhost:1"]);
+        let left = wait("the browser to lock its profile", || fs::read_link(&lock).ok());
+        session.child.kill().unwrap();
+        session.child.wait().unwrap();
+
+        for target in ["local", "exec:env"] {
+            let mut refused = sandbox.rembro(&["-b", &browser, "--profile", path, target, "http://localhost:2"]);
+            assert_eq!(refused.exit().code(), Some(1), "{name}, {target}");
+            refused.stderr.wait_for("still uses the proxy of a rembro session for exec:env, which was killed");
+        }
+
+        let group = left.to_str().unwrap().rsplit(['-', '+']).next().unwrap().to_string();
+        assert!(Command::new("kill").args(["-s", "KILL", "--", &format!("-{group}")]).status().unwrap().success());
+        fs::remove_file(&lock).unwrap();
+        if name == "own-chromium" {
+            // The user's own browser, started since, has no proxy.
+            open_in_chromium(&profile);
+            let session = sandbox.rembro(&["--profile", path, "local", "http://localhost:2"]);
+            assert_eq!(session.launch(1).last().unwrap(), "http://localhost:2");
+        }
+    }
 }
 
 #[test]

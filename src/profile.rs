@@ -378,11 +378,37 @@ pub fn created_by_rembro(profile: &Path) -> bool {
     profile.join(OWNER).exists() || profile.starts_with(kept_dir())
 }
 
-/// The target of the running rembro session that has this profile open, if there is one.
-pub fn session_target(profile: &Path) -> Option<String> {
+/// The target of the rembro session that marked this profile last, and whether the session is
+/// still running. One that isn't was killed, as others take their mark away.
+fn marked(profile: &Path) -> Option<(String, bool)> {
     let text = fs::read_to_string(session_path(profile)?).ok()?;
     let (pid, target) = text.split_once('\n')?;
-    sys::process_name(pid.trim().parse().ok()?)?.contains("rembro").then(|| target.trim().to_string())
+    let running = sys::process_name(pid.trim().parse().ok()?).is_some_and(|name| name.contains("rembro"));
+    Some((target.trim().to_string(), running))
+}
+
+/// The target of the running rembro session that has this profile open, if there is one.
+pub fn session_target(profile: &Path) -> Option<String> {
+    marked(profile).and_then(|(target, running)| running.then_some(target))
+}
+
+/// The target of the killed rembro session whose proxy the browser that has this profile open
+/// still uses, if it does. The browser can also be one that was started since.
+pub fn killed_session_target(profile: &Path, family: Family) -> Option<String> {
+    let (target, running) = marked(profile)?;
+    let proxied = match family {
+        // Every Firefox that opens the profile reads rembro's settings, until they are put back.
+        Family::Firefox => fs::read_to_string(profile.join("user.js")).is_ok_and(|text| {
+            text.split_once(browser::BLOCK_BEGIN).is_some_and(|(_, ours)| ours.contains("\"network.proxy.type\""))
+        }),
+        // Only Linux tells a process's arguments.
+        _ => fs::read_link(profile.join("SingletonLock")).is_ok_and(|lock| {
+            let lock = lock.to_string_lossy();
+            let pid = lock.rsplit_once('-').and_then(|(_, pid)| pid.parse().ok());
+            pid.and_then(sys::process_name).is_some_and(|args| args.contains("--proxy-server=socks5://127.0.0.1:"))
+        }),
+    };
+    (proxied && !running).then_some(target)
 }
 
 /// Records that this rembro session has the profile open, until dropped.

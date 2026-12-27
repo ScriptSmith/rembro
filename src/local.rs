@@ -335,20 +335,27 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
     }
     let owned = profile::created_by_rembro(&profile);
     let session = busy.then(|| profile::session_target(&profile)).flatten();
+    let killed = busy.then(|| profile::killed_session_target(&profile, browser.family)).flatten();
     // A running browser that is not a rembro session for this target would load the pages
     // from some other network.
     if busy {
-        let why = match &session {
-            Some(t) if Target::parse(t).is_ok_and(|t| t == s.target) => None,
-            Some(t) => Some(format!("is open in a rembro session for {t}, so the pages would load from {t}'s network")),
+        let why = match (&session, &killed) {
+            (Some(t), _) if Target::parse(t).is_ok_and(|t| t == s.target) => None,
+            (Some(t), _) => {
+                Some(format!("is open in a rembro session for {t}, so the pages would load from {t}'s network"))
+            }
+            (None, Some(t)) => Some(format!(
+                "is open in a browser that still uses the proxy of a rembro session for {t}, which was killed, so the \
+                 pages would not load"
+            )),
             // One of the user's own profiles, in a browser that uses the network of this target.
-            None if s.target == Target::Local && !owned => None,
-            None if s.target == Target::Local => Some(
-                "is open in a browser that no running rembro session started, such as one that a killed session left \
-                 behind, so the pages might not load from this machine's network"
+            (None, None) if s.target == Target::Local && !owned => None,
+            (None, None) if s.target == Target::Local => Some(
+                "is open in a browser that no running rembro session started, so the pages might not load from this \
+                 machine's network"
                     .into(),
             ),
-            None => Some(format!(
+            (None, None) => Some(format!(
                 "is open in a browser that rembro did not start, so the pages would load from this machine's network \
                  instead of {}'s",
                 s.label
