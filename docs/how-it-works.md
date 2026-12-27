@@ -82,7 +82,7 @@ cargo test
 cargo build --release --target x86_64-unknown-linux-musl
 ```
 
-On Linux, `cargo test` also runs whole sessions, with a script in place of the browser and `exec:env` as the target, so it needs no display or containers. One test starts an SSH server of its own, and is skipped where `sshd` is missing or can't run. `cargo test --test chromium -- --ignored` runs sessions with a real headless Chromium, which `REMBRO_TEST_CHROMIUM` can name.
+On Linux, `cargo test` also runs whole sessions, with a script in place of the browser and `exec:env` as the target, so it needs no display or containers. One test starts an SSH server of its own, and is skipped where `sshd` is missing or can't run. The tests that need a real browser are ignored unless you ask for them. `cargo test --test chromium -- --ignored` and `cargo test --test local -- --ignored` run sessions with a real headless Chromium, which `REMBRO_TEST_CHROMIUM` can name, and the second also with a real headless Firefox, which `REMBRO_TEST_FIREFOX` can name. They check that WebRTC finds addresses with the `local` target, so this machine needs a network connection.
 
 On macOS and Windows, `cargo build --release` builds rembro for that system. It copies Linux builds into targets: those next to it, those in its cache, or those from the release of the same version. To try a change to the agent from there, build rembro for Linux, for example with `cargo zigbuild --release --target aarch64-unknown-linux-musl`, and pass it with `--agent`.
 
