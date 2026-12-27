@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Sandbox, free_port, listen, processes, read_request, respond, wait};
+use common::{Output, Sandbox, Session, free_port, listen, processes, read_request, respond, wait};
 
 const SLOW: Duration = Duration::from_secs(3);
 
@@ -32,6 +32,30 @@ fn answer_after(delay: Duration) -> impl Fn(TcpStream) {
         thread::sleep(delay);
         respond(&mut s, "hello");
     }
+}
+
+/// Answers a TLS ClientHello with `record`, and anything else with `plain`.
+fn tls(record: &'static [u8], plain: &'static [u8]) -> impl Fn(TcpStream) {
+    move |mut s| {
+        let mut data = [0u8; 4096];
+        let n = s.read(&mut data).unwrap_or(0);
+        let _ = s.write_all(if data[..n].starts_with(&[0x16, 3]) { record } else { plain });
+    }
+}
+
+const SERVER_HELLO: &[u8] = &[0x16, 3, 3, 0, 0x5a, 2, 0, 0, 0x56, 3, 3, 1, 2, 3, 4, 5];
+const HANDSHAKE_FAILURE: &[u8] = &[0x15, 3, 3, 0, 2, 2, 40];
+const NO_APPLICATION_PROTOCOL: &[u8] = &[0x15, 3, 3, 0, 2, 2, 120];
+const BAD_REQUEST: &[u8] =
+    b"HTTP/1.0 400 Bad Request\r\nConnection: close\r\n\r\nClient sent an HTTP request to an HTTPS server.\n";
+
+/// Waits until the browser has been given as many pages, which must be these.
+fn expect_pages(session: &Session, scheme: &str, ports: &[u16]) {
+    let mut expected: Vec<String> = ports.iter().map(|p| format!("{scheme}://localhost:{p}")).collect();
+    expected.sort();
+    let mut pages = wait("the pages", || Some(session.pages()).filter(|p| p.len() >= expected.len()));
+    pages.sort();
+    assert_eq!(pages, expected);
 }
 
 fn list(ports: &[u16]) -> String {
@@ -137,21 +161,78 @@ fn a_lost_connection_does_not_lose_a_slow_server() {
 }
 
 #[test]
+fn https_servers_get_https_tabs() {
+    let sandbox = Sandbox::new();
+    let closes = listen(0, tls(SERVER_HELLO, b"")).port();
+    let refuses = listen(0, tls(SERVER_HELLO, BAD_REQUEST)).port();
+    // It knows no server called localhost, for one.
+    let alert = listen(0, tls(HANDSHAKE_FAILURE, b"")).port();
+    let session = sandbox.rembro(&["exec:env", "--ports", &list(&[closes, refuses, alert])]);
+    expect_pages(&session, "https", &[closes, refuses, alert]);
+}
+
+#[test]
+fn a_real_https_server_accepts_the_probe() {
+    let sandbox = Sandbox::new();
+    let port = free_port();
+    let made = Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2"])
+        .args(["-subj", "/CN=localhost", "-keyout", "key.pem", "-out", "cert.pem"])
+        .current_dir(&sandbox.dir)
+        .output()
+        .expect("openssl");
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let mut server = Command::new("openssl")
+        .args(["s_server", "-accept", &format!("127.0.0.1:{port}"), "-www", "-msg"])
+        .args(["-key", "key.pem", "-cert", "cert.pem"])
+        .current_dir(&sandbox.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let messages = Output::read(server.stdout.take().unwrap());
+    let session = sandbox.rembro(&["exec:env", "--ports", &port.to_string()]);
+    session.wait_for_page(&format!("https://localhost:{port}"));
+    let _ = server.kill();
+    let _ = server.wait();
+    // Not only an alert.
+    assert!(messages.text().contains("ServerHello"), "{}", messages.text());
+}
+
+#[test]
+fn http_servers_that_answer_400_stay_http() {
+    let sandbox = Sandbox::new();
+    let closes = listen(0, tls(b"", BAD_REQUEST)).port();
+    let answers = listen(0, tls(BAD_REQUEST, BAD_REQUEST)).port();
+    // It reads as far as the blank line after a request's headers.
+    let waits = listen(0, |mut s| {
+        read_request(&mut s);
+        let _ = s.write_all(BAD_REQUEST);
+    })
+    .port();
+    let session = sandbox.rembro(&["exec:env", "--ports", &list(&[closes, answers, waits])]);
+    expect_pages(&session, "http", &[closes, answers, waits]);
+}
+
+#[test]
 fn other_servers_are_asked_once() {
     let sandbox = Sandbox::new();
-    let (ssh, database) = (free_port(), free_port());
-    let session = sandbox.rembro(&["exec:env", "--ports", &list(&[ssh, database])]);
+    let (ssh, tls_only, database) = (free_port(), free_port(), free_port());
+    let session = sandbox.rembro(&["exec:env", "--ports", &list(&[ssh, tls_only, database])]);
     session.stderr.wait_for("no HTTP servers are listening");
     let (_, banners) = counted(ssh, |mut s| {
         let _ = s.write_all(b"SSH-2.0-OpenSSH_10.2\r\n");
         read_request(&mut s);
     });
-    // PostgreSQL hangs up like this, and so may a server that is still starting.
-    let (_, hangups) = counted(database, |mut s| drop(read_request(&mut s)));
-    let asked = [&banners, &hangups];
+    // As PostgreSQL 17 does, it answers TLS and refuses to speak HTTP over it.
+    let (_, refusals) = counted(tls_only, tls(NO_APPLICATION_PROTOCOL, b""));
+    // Without TLS, PostgreSQL only hangs up, and so may a server that is still starting.
+    let (_, hangups) = counted(database, tls(b"", b""));
+    let asked = [&banners, &refusals, &hangups];
     wait("the requests", || asked.iter().all(|n| n.load(Ordering::SeqCst) > 0).then_some(()));
     thread::sleep(Duration::from_secs(5));
-    assert_eq!(asked.map(|n| n.load(Ordering::SeqCst)), [1, 1]);
+    assert_eq!(asked.map(|n| n.load(Ordering::SeqCst)), [1, 2, 2]);
     assert!(session.pages().is_empty(), "{:?}", session.pages());
 }
 
@@ -172,5 +253,5 @@ fn a_port_that_closes_connections_is_asked_again() {
     let before = requests.load(Ordering::SeqCst);
     *up.lock().unwrap() = true;
     session.wait_for_page(&format!("http://localhost:{port}"));
-    assert!((2..=3).contains(&before), "{before} connections in 5 seconds");
+    assert!((2..=6).contains(&before), "{before} connections in 5 seconds");
 }

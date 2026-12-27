@@ -102,6 +102,7 @@ pub enum Call {
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
     Http,
+    Https,
     /// Something else, such as an SSH server's banner.
     Other,
     /// Nothing, though the connection stayed open.

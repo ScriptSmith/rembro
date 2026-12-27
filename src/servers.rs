@@ -216,9 +216,10 @@ impl Ports {
     fn answered(&mut self, port: u16, answer: Result<Answer, String>) -> Option<String> {
         let tries = if let Some(State::Asked(tries)) = self.states.get(&port) { *tries } else { 0 };
         let delays = match answer {
-            Ok(Answer::Http) => {
+            Ok(answer @ (Answer::Http | Answer::Https)) => {
                 self.states.insert(port, State::Open);
-                return Some(format!("http://localhost:{port}"));
+                let scheme = if answer == Answer::Https { "https" } else { "http" };
+                return Some(format!("{scheme}://localhost:{port}"));
             }
             // The connection to the agent is gone, and with it the one to the server.
             Err(_) => {
@@ -236,7 +237,7 @@ impl Ports {
                 return None;
             }
             Ok(Answer::Other) => {
-                self.settle(port, "doesn't speak HTTP");
+                self.settle(port, "speaks neither HTTP nor HTTPS");
                 return None;
             }
         };
