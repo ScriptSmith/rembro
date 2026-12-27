@@ -210,7 +210,7 @@ With no URL, rembro looks for HTTP servers on the target's loopback. It takes th
 
 A server that closes the connection without an answer, or answers 400, may want HTTPS. rembro then starts a TLS handshake with it, and opens `https://localhost:PORT` if it answers that. For a self-signed certificate, the browser shows its usual warning page. With `--trust-target-ca`, it accepts certificates signed by a CA that was added to the target's trust store.
 
-The browser opens after waiting 1.5 seconds for answers. A server that is slower, perhaps because it compiles the page first, gets its tab when it answers, if that takes less than a minute. It still sees only one request from rembro. With `--no-watch`, no tabs open later, so the browser waits up to 10 seconds for slow servers instead. rembro then says which ports it is waiting for, and which of them never answered.
+The browser opens as soon as every port has answered, or after about 1.5 seconds if some haven't. A server that is slower, perhaps because it compiles the page first, gets its tab when it answers, if that takes less than a minute. It still sees only one request from rembro. With `--no-watch`, no tabs open later, so the browser waits up to 10 seconds for slow servers instead. rembro then says which ports it is waiting for, and which of them never answered.
 
 rembro adds `http://` to a URL that starts with `localhost:`, `127.` or `[`, since Chromium doesn't always open those without it.
 
