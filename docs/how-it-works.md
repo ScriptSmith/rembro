@@ -28,7 +28,7 @@ rembro also configures the browser so that traffic does not go around the proxy:
 
 - Chromium gets `--proxy-server` and a `--proxy-bypass-list` that sends loopback addresses through the proxy too. `--host-resolver-rules` stop its DNS prefetcher from resolving names locally, and WebRTC is limited to proxied connections.
 - Firefox gets prefs in `user.js`. It resolves names through the proxy, sends `localhost` through it, has DNS over HTTPS, DNS prefetching, HTTP/3 and direct failover turned off, and keeps WebRTC to the proxy.
-- Epiphany follows GNOME's proxy settings, so rembro gives it a private GSettings keyfile in its profile that names the SOCKS server.
+- Epiphany follows GNOME's proxy settings, so rembro gives it a private GSettings keyfile in its profile that names the SOCKS server. GLib reads those settings only on GNOME, so rembro sets `XDG_CURRENT_DESKTOP=GNOME` for it on every desktop.
 - MiniBrowser gets `--proxy`.
 
 SOCKS carries only TCP, so QUIC and WebRTC media cannot reach the target. Use `--remote` for those.

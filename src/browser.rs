@@ -836,6 +836,8 @@ fn build(p: &Plan) -> Result<Launch, String> {
                     ("XDG_CONFIG_HOME".into(), config),
                     ("GSETTINGS_BACKEND".into(), "keyfile".into()),
                     ("GIO_USE_PROXY_RESOLVER".into(), "gnome".into()),
+                    // The resolver above gives way to one that knows no proxy on other desktops.
+                    ("XDG_CURRENT_DESKTOP".into(), "GNOME".into()),
                 ]);
             }
             gui_env(&mut l, p.gui);

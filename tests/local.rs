@@ -100,6 +100,10 @@ fn epiphany_follows_the_proxy_without_asking_to_be_the_default() {
     let browser = browser(&sandbox, "epiphany");
     let session = sandbox.rembro(&["-b", &browser, "exec:env", "http://localhost:1"]);
     let env = session.launch_env(1);
+    // glib takes no proxy from these settings on other desktops.
+    for variable in ["GSETTINGS_BACKEND=keyfile", "GIO_USE_PROXY_RESOLVER=gnome", "XDG_CURRENT_DESKTOP=GNOME"] {
+        assert!(env.lines().any(|l| l == variable), "{variable}: {env}");
+    }
     let config = env.lines().find_map(|l| l.strip_prefix("XDG_CONFIG_HOME=")).unwrap();
     let settings = fs::read_to_string(Path::new(config).join("glib-2.0/settings/keyfile")).unwrap();
     assert!(settings.contains("[system/proxy/socks]\nhost='127.0.0.1'\n"), "{settings}");
