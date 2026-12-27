@@ -72,7 +72,7 @@ pub fn find(s: &Session, spec: &PortSpec, exclude: &[u16], watching: bool) -> Re
     ports.look(&listening, true);
 
     let started = Instant::now();
-    let (mut told, mut silent) = (false, false);
+    let mut told = false;
     let mut servers = Vec::new();
     loop {
         let slow = ports.waiting(false);
@@ -84,24 +84,28 @@ pub fn find(s: &Session, spec: &PortSpec, exclude: &[u16], watching: bool) -> Re
             eprintln!("rembro: waiting up to {} seconds for {} to answer", ONLY_LOOK.as_secs(), name_ports(&slow));
         }
         if let Ok((port, answer)) = ports.answers.recv_timeout(Duration::from_millis(50)) {
-            let answer = answer?;
-            silent |= answer == Answer::Silent;
-            servers.extend(ports.answered(port, Ok(answer)).map(|url| (port, url)));
+            servers.extend(ports.answered(port, Ok(answer?)).map(|url| (port, url)));
         }
     }
     servers.sort();
     found.urls = servers.into_iter().map(|(_, url)| url).collect();
 
     let trying = ports.waiting(true);
-    if found.urls.is_empty() && watching && !trying.is_empty() {
+    if !found.urls.is_empty() {
+        if let Some(silent) = ports.gave_up() {
+            eprintln!("rembro: {silent}");
+        }
+        return Ok(found);
+    }
+    if watching && !trying.is_empty() {
         ports.none_yet = true;
         eprintln!(
             "rembro: no HTTP servers have answered on {}'s loopback yet; still trying {}",
             s.label,
             name_ports(&trying)
         );
-    } else if found.urls.is_empty() && !silent {
-        no_servers(&s.label);
+    } else {
+        eprintln!("rembro: {}", ports.none());
     }
     Ok(found)
 }
@@ -136,14 +140,10 @@ pub fn watch(s: &Session, spec: &PortSpec, exclude: &[u16], found: Option<Found>
             }
             if ports.none_yet && ports.waiting(true).is_empty() {
                 ports.none_yet = false;
-                no_servers(&ports.label);
+                eprintln!("rembro: {}", ports.none());
             }
         }
     });
-}
-
-fn no_servers(label: &str) {
-    eprintln!("rembro: no HTTP servers are listening on {label}'s loopback");
 }
 
 fn name_ports(ports: &[u16]) -> String {
@@ -167,8 +167,10 @@ enum State {
     Again(Try, Instant),
     /// Has a tab, or was there before and needs none.
     Open,
-    /// Gets no tab.
-    Settled,
+    /// Accepted the connection and never answered.
+    Silent,
+    /// Is no HTTP server, or usually another service's and not asked.
+    Other,
 }
 
 /// The ports of the target's loopback that rembro has seen.
@@ -221,7 +223,7 @@ impl Ports {
                 None if self.spec.contains(port) => Try { closed: None, tls: true, before },
                 None => {
                     if self.spec.leaves_out(port) {
-                        self.settle(port, "is usually a database's or some other service's, so rembro doesn't ask it");
+                        self.set(port, State::Other, "is usually another service's, so rembro doesn't ask it");
                     }
                     continue;
                 }
@@ -249,15 +251,11 @@ impl Ports {
                 return None;
             }
             Ok(Answer::Silent) => {
-                let why = format!("did not answer in {} seconds, so it gets no tab", self.patience().as_secs());
-                self.settle(port, &why);
-                if !self.watching && !self.verbose {
-                    eprintln!("rembro: port {port} {why}");
-                }
+                self.set(port, State::Silent, "accepted the connection but did not answer");
                 return None;
             }
             Ok(Answer::Other) => {
-                self.settle(port, "speaks neither HTTP nor HTTPS");
+                self.set(port, State::Other, "speaks neither HTTP nor HTTPS");
                 return None;
             }
             Ok(Answer::Refused | Answer::HungUp) if this.before => LISTENING_BEFORE,
@@ -271,27 +269,101 @@ impl Ports {
             Some((at, tls)) => {
                 self.states.insert(port, State::Again(Try { closed: Some(closed), tls, ..this }, at));
             }
-            None => self.settle(port, "closes connections without an answer"),
+            None => self.set(port, State::Other, "closes connections without an answer"),
         }
         None
     }
 
-    fn settle(&mut self, port: u16, why: &str) {
-        self.states.insert(port, State::Settled);
+    fn set(&mut self, port: u16, state: State, why: &str) {
+        self.states.insert(port, state);
         if self.verbose {
             eprintln!("rembro: port {port} {why}");
         }
     }
 
+    /// What to say when nothing gets a tab.
+    fn none(&self) -> String {
+        self.gave_up().unwrap_or_else(|| format!("no HTTP servers are listening on {}'s loopback", self.label))
+    }
+
+    /// What to say about the ports that never answered.
+    fn gave_up(&self) -> Option<String> {
+        let silent = self.which(|s| matches!(s, State::Silent));
+        let seconds = self.patience().as_secs();
+        (!silent.is_empty()).then(|| {
+            let ports = name_ports(&silent);
+            format!("gave up on {ports}, which accepted the connection but did not answer in {seconds} seconds")
+        })
+    }
+
     /// The ports that have not answered yet, and with `again`, those to be asked again.
     fn waiting(&self, again: bool) -> Vec<u16> {
-        let waiting = |state: &State| match state {
-            State::Asked(_) => true,
-            State::Again(..) => again,
-            State::Open | State::Settled => false,
-        };
-        let mut ports: Vec<u16> = self.states.iter().filter(|(_, s)| waiting(s)).map(|(p, _)| *p).collect();
+        self.which(|s| matches!(s, State::Asked(_)) || again && matches!(s, State::Again(..)))
+    }
+
+    fn which(&self, is: impl Fn(&State) -> bool) -> Vec<u16> {
+        let mut ports: Vec<u16> = self.states.iter().filter(|(_, s)| is(s)).map(|(p, _)| *p).collect();
         ports.sort_unstable();
         ports
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use serde_json::Value;
+
+    use super::*;
+    use crate::mux::{Handler, Mux, Sock};
+
+    struct NoHandler;
+
+    impl Handler for NoHandler {
+        fn call(&self, _mux: &Arc<Mux>, _call: Value) -> Result<Value, String> {
+            Err(String::new())
+        }
+
+        fn open(&self, _mux: &Arc<Mux>, _target: Value) -> Result<Sock, String> {
+            Err(String::new())
+        }
+
+        fn event(&self, _event: Value) {}
+
+        fn closed(&self) {}
+    }
+
+    /// Ports of a target that can't be reached, so that nothing is asked.
+    fn ports(watching: bool) -> Ports {
+        let (sender, answers) = mpsc::channel();
+        let mux = Mux::start(io::empty(), io::sink(), Arc::new(NoHandler), false);
+        Ports {
+            spec: PortSpec::new(None).unwrap(),
+            exclude: Vec::new(),
+            watching,
+            states: HashMap::new(),
+            none_yet: false,
+            conn: Arc::new(Conn::new(mux)),
+            label: "box".into(),
+            verbose: false,
+            answers,
+            sender,
+        }
+    }
+
+    #[test]
+    fn ports_that_never_answer_are_named() {
+        for (watching, seconds) in [(true, 60), (false, 10)] {
+            let mut ports = ports(watching);
+            ports.look(&[3000, 5005, 8000], true);
+            ports.answered(3000, Ok(Answer::Other));
+            assert_eq!(ports.none(), "no HTTP servers are listening on box's loopback");
+            ports.answered(8000, Ok(Answer::Silent));
+            ports.answered(5005, Ok(Answer::Silent));
+            let gave_up = format!(
+                "gave up on ports 5005, 8000, which accepted the connection but did not answer in {seconds} seconds"
+            );
+            assert_eq!(ports.none(), gave_up);
+        }
     }
 }

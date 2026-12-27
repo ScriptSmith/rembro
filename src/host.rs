@@ -289,6 +289,10 @@ impl Link {
 pub struct Conn(RwLock<Arc<Mux>>);
 
 impl Conn {
+    pub fn new(mux: Arc<Mux>) -> Conn {
+        Conn(RwLock::new(mux))
+    }
+
     pub fn mux(&self) -> Arc<Mux> {
         self.0.read().unwrap().clone()
     }
@@ -506,7 +510,7 @@ fn connect(target_arg: &str, common: &Common) -> Result<Session, String> {
     READY.store(true, Ordering::SeqCst);
     Ok(Session {
         id: util::secret(),
-        conn: Arc::new(Conn(RwLock::new(link.mux.clone()))),
+        conn: Arc::new(Conn::new(link.mux.clone())),
         events: Events { from: rx, link: Cell::new(link.id), ended: RefCell::default() },
         link: Mutex::new(Some(link)),
         handler,

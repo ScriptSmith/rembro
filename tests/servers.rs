@@ -118,7 +118,7 @@ fn without_watching_a_silent_port_does_not_keep_the_browser() {
     let session = sandbox.rembro(&["exec:env", "--no-watch", "--ports", &list(&[quick, silent])]);
     // Each step has a limit of its own, since a busy machine takes long to get to the first.
     session.stderr.wait_for("waiting up to 10 seconds");
-    session.stderr.wait_for(&format!("port {silent} did not answer"));
+    session.stderr.wait_for(&format!("gave up on port {silent}, which"));
     let args = session.launch(1);
     assert!(args.contains(&format!("http://localhost:{quick}")), "{args:?}");
 }
