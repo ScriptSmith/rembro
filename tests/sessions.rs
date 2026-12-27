@@ -234,14 +234,14 @@ fn a_connection_that_fails_as_it_starts_leaves_one_reconnect_running() {
 fn a_connection_that_ends_as_it_comes_into_use_is_replaced() {
     let sandbox = Sandbox::new();
     let server = http_server(0, Duration::ZERO, "still here");
-    // These connections pass on the agent's first two lines and its first answer, a header of 9
-    // bytes that ends in the length of the rest, and then end.
+    // These connections pass on the agent's first two lines, and then its first answer together
+    // with their end. The answer has a header of 9 bytes, which ends in the length of the rest.
     let target = counting_target(
         &sandbox,
         "2|3|4|5) mkfifo out; \"$@\" <&3 >out & exec 3<&- <out\n\
          take() { dd bs=1 count=$1 2>/dev/null; }\n\
-         take 40; take 9 >header; cat header; take $((16#$(od -An -tx1 -j5 header | tr -d ' ')))\n\
-         exit;;",
+         take 40; take 9 >all; take $((16#$(od -An -tx1 -j5 all | tr -d ' '))) >>all\n\
+         exec cat all;;",
     );
     let session = sandbox.rembro(&["--ports", "none", &target, "http://localhost:1"]);
     session.launch(1);
