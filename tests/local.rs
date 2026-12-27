@@ -78,7 +78,7 @@ fn the_local_target_gives_browsers_no_proxy() {
         };
         let session = sandbox.rembro(&["-v", "-b", &browser, "local", "http://localhost:1"]);
         let args = session.launch(1).join("\n");
-        for flag in ["proxy", "--host-resolver-rules", "--force-webrtc-ip-handling-policy"] {
+        for flag in ["proxy", "--host-resolver-rules", "webrtc-ip-handling-policy"] {
             assert!(!args.contains(flag), "{name}: {args}");
         }
         let env = session.launch_env(1);
@@ -313,4 +313,20 @@ fn app_localhost_loads_in_chromium() {
     for target in ["local", "exec:env"] {
         assert_eq!(chromium_reports(target, "location.hostname"), "app.localhost", "{target}");
     }
+}
+
+/// How many addresses WebRTC finds to send media from.
+const CANDIDATES: &str = "new Promise(done => {
+  const pc = new RTCPeerConnection();
+  let found = 0;
+  pc.onicecandidate = e => e.candidate ? found++ : done(found);
+  pc.createDataChannel('');
+  pc.setLocalDescription();
+})";
+
+#[test]
+#[ignore = "needs Chromium"]
+fn webrtc_goes_around_no_proxy() {
+    assert_eq!(chromium_reports("exec:env", CANDIDATES), "0");
+    assert_ne!(chromium_reports("local", CANDIDATES), "0");
 }

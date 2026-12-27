@@ -95,5 +95,5 @@ if [[ ${browser##*/} == *fox* || ${browser##*/} == *wolf* ]]; then
 else
   "$browser" --user-data-dir="$profile" --no-first-run --no-default-browser-check --proxy-bypass-list='<-loopback>' \
     --proxy-server="socks5://127.0.0.1:$port" --host-resolver-rules='MAP * ~NOTFOUND , EXCLUDE 127.0.0.1' \
-    --force-webrtc-ip-handling-policy=disable_non_proxied_udp "${urls[@]}"
+    --webrtc-ip-handling-policy=disable_non_proxied_udp "${urls[@]}"
 fi

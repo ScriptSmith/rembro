@@ -660,6 +660,8 @@ fn build(p: &Plan) -> Result<Launch, String> {
                 if !loopback_only {
                     // Keep the DNS prefetcher and WebRTC from going around the proxy.
                     l.argv.push("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".into());
+                    // The second name is the one that Chromium's headless shell knows.
+                    l.argv.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
                     l.argv.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into());
                 }
             }
@@ -1093,6 +1095,7 @@ mod tests {
         for a in [
             "--enable-features=CDPScreenshotNewSurface",
             "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+            "--webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--mute-audio",
             "--disable-blink-features=AutomationControlled",
