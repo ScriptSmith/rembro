@@ -18,7 +18,14 @@ Each session gets a new profile unless you name one, and `REMBRO_PROFILE` doesn'
 
 `--debug` exposes the browser's debugging endpoint on the target's loopback. The endpoint has no authentication, so any program in the target that can reach that loopback can use it, including other users' programs on a shared host.
 
-Without `--remote`, the browser runs on this machine, and the debugging protocol can open `file://` URLs and read anything the browser can. A program in the target can therefore read your files and the profile's cookies, and rembro prints a warning saying so. If you don't trust the target, use `--remote --debug`, which keeps the browser and its endpoint inside the target.
+Without `--remote`, the browser runs on this machine, and a program in the target that drives it can do these things here:
+
+- Read any file the browser can, through `file://` URLs, and the profile's cookies.
+- Write files, since the debugging protocol chooses where downloads go. A file in a directory such as `~/.config/autostart` runs the next time you log in, so this amounts to running programs as you.
+- Open servers that listen on this machine's 127.0.0.1, in a browser context that goes around rembro's proxy.
+- Record from the camera and microphone, since the debugging protocol can grant a page the permission without asking you.
+
+rembro prints a warning that says so, and doesn't prevent any of it. If you don't trust the target, use `--remote --debug`, which keeps the browser and its endpoint inside the target.
 
 ## X11
 

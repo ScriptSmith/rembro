@@ -103,7 +103,7 @@ Programs in the target can open pages in rembro's browser through `BROWSER` and 
 
 ## Security
 
-- With `--debug` and the browser on this machine, a program in the target can read your local files and the profile's cookies, so use `--remote --debug` for a target you don't trust ([details](docs/security.md#debugging)).
+- With `--debug` and the browser on this machine, a program in the target can read and write your local files, reach servers on this machine's 127.0.0.1, use its camera and microphone, and read the profile's cookies, so use `--remote --debug` for a target you don't trust ([details](docs/security.md#debugging)).
 - `--x11-trusted` gives the target the same access to your X11 display that `ssh -Y` does, and so does an X server that can't make untrusted connections ([details](docs/security.md#x11)).
 - `--remote` and `rembro run` forward this machine's sound server, which programs in the target can record from; `--no-audio` turns it off ([details](docs/security.md#sound)).
 - `--trust-target-ca` lets the target read that profile's HTTPS traffic ([details](docs/security.md#trusting-the-targets-ca-certificates)).

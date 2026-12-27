@@ -250,8 +250,9 @@ pub fn run(b: &Browse, s: &Session, ports: &PortSpec) -> Result<i32, String> {
     let stealth = stealth::prepare(b, s, &browser)?;
     if debug.is_some() && s.target != Target::Local {
         eprintln!(
-            "rembro: the browser runs on this machine, so programs in {} that drive it can read files it can open \
-             here; use --remote to keep it inside the target",
+            "rembro: the browser runs on this machine, so programs in {} that drive it can read and write your files, \
+             reach servers on this machine's 127.0.0.1, and use its camera and microphone; use --remote to keep it \
+             inside the target",
             s.label
         );
     }
