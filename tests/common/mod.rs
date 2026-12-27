@@ -84,6 +84,13 @@ impl Sandbox {
     pub fn rembro_with(&self, args: &[&str], change: impl FnOnce(&mut Command)) -> Session {
         let mut cmd = self.command(env!("CARGO_BIN_EXE_rembro"));
         cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        // Ctrl-C reaches the tests but not rembro, which has a process group of its own.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
         change(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let stdout = child.stdout.take().map(Output::read).unwrap_or_default();
@@ -94,6 +101,12 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        // The browsers that `rembro run` opens for links stay open when it ends.
+        let dir = format!("{}/", self.dir.display());
+        for pid in processes(&dir) {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+        wait_until(Duration::from_secs(10), || processes(&dir).is_empty().then_some(()));
         if thread::panicking() {
             eprintln!("the sandbox stays in {}", self.dir.display());
         } else {
@@ -266,13 +279,19 @@ pub fn get(mut s: TcpStream, host: &str, path: &str) -> String {
     response
 }
 
-/// A port that nothing listens on now, below those that Linux gives out by itself.
+/// A port that nothing uses now, below those that Linux gives out by itself. A listener opened to
+/// try it could stay open for a while in a process that another test is starting.
 pub fn free_port() -> u16 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     loop {
         let n = NEXT.fetch_add(1, Ordering::Relaxed) + std::process::id() * 37;
         let port = 12000 + (n % 18000) as u16;
-        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+        let suffix = format!(":{port:04X}");
+        let used = |table: &str| {
+            let table = fs::read_to_string(table).unwrap_or_default();
+            table.lines().any(|l| l.split_whitespace().nth(1).is_some_and(|local| local.ends_with(&suffix)))
+        };
+        if !used("/proc/net/tcp") && !used("/proc/net/tcp6") {
             return port;
         }
     }
@@ -280,7 +299,7 @@ pub fn free_port() -> u16 {
 
 /// A server on this machine's loopback that hands each connection to `serve`, in a thread of its own.
 pub fn listen(port: u16, serve: impl Fn(TcpStream) + Send + Sync + 'static) -> SocketAddr {
-    // A process that another test is starting may still have the listener that `free_port` opened.
+    // A process that another test is starting may still have a listener that was open here.
     let l = wait("the port to be free", || match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
         Err(e) if e.kind() == ErrorKind::AddrInUse => None,
         l => Some(l.unwrap()),
